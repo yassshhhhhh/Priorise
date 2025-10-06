@@ -204,6 +204,25 @@ kpi_dict = {
         "main_keyword": ["household"],
         "keywords": ["household", "penetration", "growth", "points", "yearly change"]
     },
+    "Penetration": {
+        "definition": "Percentage of total market households that bought the brand/category",
+        "logic": ("""(
+                SELECT
+                    {filters},
+                    (
+                       (Household Market / Total Market Household) * 100
+                    ) AS Penetration
+                FROM
+                    {table_name}
+                WHERE
+                    {filters}
+                GROUP BY
+                    {filters};
+            )"""),
+        "tables": ["PRI_iop_hh_consumption"],
+        "main_keyword": ["penetration"],
+        "keywords": ["Household","penetration", "market", "state"]
+    },
     # Sample: The Error I got Earlier where it's 3 aurguments 
     "Top Pack Size by Sales Volume": {
         "definition": "Lists the top-selling pack sizes by sales volume, optionally filtered by product/brand/item.",
@@ -1533,7 +1552,11 @@ class SmartQueryEngine:
             print(f"Failed to fetch column names for {table_name}: {e}")
             return []
 
-    def generate_synthesis_text(self, prompt:str, sql_dataframe:pd.DataFrame, insights_text: str):
+    def generate_synthesis_text(self, prompt:str, sql_dataframe, insights_text: str):
+        if isinstance(sql_dataframe, pd.DataFrame):
+            sql_df_str = sql_dataframe.to_string()
+        else:
+            sql_df_str = sql_dataframe
         system_prompt = f""" You are a skilled data analyst. Synthesize a concise response to the user's question using the SQL query results and document insights.
 
                             Instructions:
@@ -1544,7 +1567,7 @@ class SmartQueryEngine:
                             5. Avoid speculation; base the response on provided data.
 
                             User Question: {prompt}
-                            SQL Result: {sql_dataframe.to_string()}
+                            SQL Result: {sql_df_str}
                             Document Insights: {insights_text}
                         """
         try:
@@ -2165,7 +2188,7 @@ if __name__ == "__main__":
     # test_query = "How Many people tried Brand 1 for the first time"    
     # test_query = "can you provide the share performance of Brand 1 and pack size of 180"    
     # test_query = "can you provide the metric performance of Brand 1"      
-    test_query = "What is the Sales Growth Percentage of Brand 1 with a pack size of 180 for the last year?"    
+    # test_query = "What is the Sales Growth Percentage of Brand 1 with a pack size of 180 for the last year?"    
     # test_query = "How has the Unit Growth Percentage for aloevera fragrance brands varied across different pack types in the last year?"    
     # test_query = "What is the Household Penetration Growth of Brand 1 for the last year?"    
     # test_query = "how has the average frequency of purchase for brand 1 changed over the last year?"    
@@ -2198,6 +2221,7 @@ if __name__ == "__main__":
     # test_query = "Give yearly sales unit and volume comparison of aloevera products" 
     # test_query = "Give comparison of aloevera products to green tea products" 
     # test_query = "How do the sales of Brand 1 compare to those of all other brands?" 
+    test_query = "What is the penetration of soap in urban and rural markets by state" 
 
     result = processor.process_query(test_query)
     print(result)
@@ -2221,9 +2245,9 @@ if __name__ == "__main__":
     )
     
     # Use the original prompt or de-anonymized prompt for SQL generation
-    # sql, tokens_used = smart_engine.generate_simple_sql(result["original_query"])
-    # print(sql)
-    # print(tokens_used)
+    sql, tokens_used = smart_engine.generate_simple_sql(result["original_query"])
+    print(sql)
+    print(tokens_used)
 
     # sql, tokens_used = smart_engine.generate_compare_sql(result["original_query"])
     # print(sql)
