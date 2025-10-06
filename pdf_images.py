@@ -325,7 +325,7 @@ Avoid guessing. Your answer must be backed by visual evidence from the chart and
         temperature=0.3
     )
     print(response.usage)
-    return response.choices[0].message.content
+    return response.choices[0].message.content, response.usage.total_tokens
 
 # Vector Embedding and file hashing. - 9/26/25
 

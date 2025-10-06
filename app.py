@@ -41,7 +41,7 @@ from infographic_functions import *
 for key, val in {
     "chat_history": [],
     "should_run_filtered": False,
-    "should_show_selection": False,
+    "should_show_selection": True,
     "last_query": None,
     "filtered_results": None,   # whatever filtered.py returns
     "selected_prompts": None,   # user's filtered selection
@@ -249,23 +249,25 @@ if st.session_state.debug_mode:
             check_poppler_installation()
 
 # Updated this for Vector database implementation
-from chromadb import PersistentClient
-import chromadb.utils.embedding_functions as embedding_functions
+import chromadb
+from pdf_images import extract_charts_with_titles_from_pdf, ask_gpt4o
 import tiktoken
 
-CHROMA_PATH = "chroma_db"
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+CHROMA_PATH =r"C:\Users\Yashraj\Desktop\Streamlit\testing-chromaDB"
 EMBED_MODEL = "text-embedding-ada-002"  # Or any compatible OpenAI embedding model
+encoding = tiktoken.encoding_for_model(EMBED_MODEL)
 
 # -------------- Initialization --------------
-db_client = PersistentClient(path=CHROMA_PATH)
-collection = db_client.get_or_create_collection("doc_chunks")
-embed_fn = embedding_functions.OpenAIEmbeddingFunction(api_key=OPENAI_API_KEY, model_name=EMBED_MODEL)
+croma_client = chromadb.PersistentClient(path=CHROMA_PATH)
+collection_name = "testmetadata"
 
-def count_tokens(text, model=EMBED_MODEL):
-    # Choose tokenizer based on model
-    enc = tiktoken.encoding_for_model(model)
-    return len(enc.encode(text))
+try:
+    collection = croma_client.get_collection(collection_name)
+    # print(collection.get())
+except:
+    # collection = croma_client.create_collection(collection_name)
+    st.warning(f"NO collections found with the name {collection_name}.")
+    print(f"NO collections found with the name {collection_name}.")
 
 # In tab1 (Main), put all your existing main content
 with tab1:
@@ -279,33 +281,69 @@ with tab1:
                 st.write(f"{i}. {prompt}")
         st.subheader("Upload Your Datasets")
 
-        uploaded_files = st.file_uploader("Upload PDF or PPTX", type=["pdf", "pptx"], accept_multiple_files=True)
+        uploaded_pdfs = st.file_uploader("Upload one or more PDFs", type=["pdf"], accept_multiple_files=True)
+        file_hash = None
+        file_already_embedded = False
 
-        # # Updated
-        # # Initialize storage if not present
-        # uploaded_files = st.file_uploader('Choose CSV/Excel/PPT/PDF files', type=["xlsx", "csv", "pptx", "pdf"], accept_multiple_files=True)
-        # if uploaded_files:
-        #     st.write(f"{len(uploaded_files)} file(s) uploaded.")
+        if uploaded_pdfs:
+            for uploaded_pdf in uploaded_pdfs:
+                st.markdown(f"### Processing: `{uploaded_pdf.name}`")
 
-        # st.write("---")
-        
-        # # Dynamic Column Names Display
-        # if uploaded_files:
-        #     for file in uploaded_files:
-        #         if file.name.endswith('.csv'):
-        #             df = pd.read_csv(file)
-                    
-        #             with st.expander(f"Data Dictionary"):
-        #                 for col in df.columns:
-        #                     st.write(f'- {col} - {data_dict[col]}', unsafe_allow_html=True)
-        #         elif file.name.endswith('.xlsx'):
-        #             df = pd.read_excel(file)
-        #             with st.expander(f"Data Dictionary"):
-        #                 for col in df.columns:
-        #                     st.write(f'- {col} - {data_dict[col]}', unsafe_allow_html=True)
-        # st.session_state.debug_mode = st.checkbox("Enable Debug Mode", value=st.session_state.debug_mode)
-        # st.session_state.use_tesseract = st.checkbox("Use Tesseract OCR", value=st.session_state.use_tesseract)
-        # Assume this dictionary saved in session state:
+                # Read and hash
+                file_bytes = uploaded_pdf.read()
+                file_hash = hashlib.sha256(file_bytes).hexdigest()
+                print(file_hash)
+
+                # Check for existing in ChromaDB
+                existing = collection.get(where={"file_hash": file_hash})
+                if existing and existing["ids"]:
+                    st.info(f"🔁 `{uploaded_pdf.name}` already processed. Skipping embedding.")
+                    continue  # Skip to next file
+                else:
+                    print("no hashfile has found")
+                print(existing)
+                # Save to temp file
+                with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp:
+                    tmp.write(file_bytes)
+                    pdf_path = tmp.name
+
+                st.success(f"🆕 `{uploaded_pdf.name}` is new. Starting embedding...")
+
+                
+                metadata = extract_charts_with_titles_from_pdf(pdf_path)
+                total_tokens_usage = 0
+
+                for page_num, data in metadata.items():
+                    text = data['text']
+                    charts = data['charts']
+                    chart_titles = [chart["title"] for chart in charts if chart["title"]]
+                    chart_titles_str = "-*&*-".join(chart_titles) if chart_titles else "(no titles)"
+                    image_paths_list = [chart["image"] for chart in charts if chart["image"]]
+                    image_paths_str = "-*&*-".join(image_paths_list) if image_paths_list else ""
+
+                    full_context = text+chart_titles_str+image_paths_str
+                
+                    num_tokens = len(encoding.encode(full_context))
+                    total_tokens_usage += num_tokens
+
+                    embedding_response = openai.embeddings.create(input=full_context, model=EMBED_MODEL)
+                    embedding = embedding_response.data[0].embedding
+
+                    collection.add(
+                    ids=[f"{file_hash}_page_{page_num}"],
+                    documents=[text],
+                    embeddings=[embedding],
+                    metadatas=[
+                                {   "page": page_num, 
+                                    "chart_titles": chart_titles_str, 
+                                    "image_paths": image_paths_str, 
+                                    "file_hash": file_hash
+                                }])
+
+                add_token_usage(token_count=total_tokens_usage, query_text="Page Wise PDFs Embeddings", usage_type="Vector Embeddings")
+                st.success(f"✅ `{uploaded_pdf.name}` embedded successfully! Total tokens: {total_tokens_usage}")
+
+
     # Main content
     # st.write("---")
     st.subheader("How can I help you?")
@@ -357,185 +395,82 @@ with tab1:
         # st.write(f"Querying Knowledge Base for: {kb_query}")
         st.markdown("**Query Knowledge Base:**")
         # Updated this for Vector database implementation
-        def get_embedding(text):
-            # Returns embedding vector for given text (single string)
-            tokens_used = count_tokens(text)
-            st.write("add 2")
-            add_token_usage(token_count=tokens_used, query_text="embedding", usage_type="embedding")
-            st.write("add 3")
-            try:
-                st.write("Calling embedding API...")
-                embedding_result = embed_fn([text])
-                st.write("Embedding API call succeeded")
-                return embedding_result[0]
-            except Exception as e:
-                st.error(f"Embedding API error: {e}")
-                import traceback
-                st.error(traceback.format_exc())
-                return None
-                
-        # ------------- Document Chunking Functions -------------
-        def chunk_pdf(pdf_file):
-            reader = PdfReader(pdf_file)
-            full_text = ''
-            for page in reader.pages:
-                full_text += page.extract_text() or ''
-            splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-            return splitter.split_text(full_text)
 
-        def chunk_pptx(pptx_file):
-            prs = Presentation(pptx_file)
-            all_text = []
-            for slide in prs.slides:
-                slide_text = []
-                for shape in slide.shapes:
-                    if hasattr(shape, "text"):
-                        slide_text.append(shape.text)
-                all_text.append("\n".join(slide_text))
-            splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-            return splitter.split_text("\n".join(all_text))
-                        
-        # ------------- Store and Search Functions -------------
-        def is_file_uploaded(doc_name):
+        with st.spinner("Processing query..."):
+            query_emb = openai.embeddings.create(input=kb_query, model=EMBED_MODEL)
+            query_embedding = query_emb.data[0].embedding
+
+            query_tokens = len(encoding.encode(kb_query))
+            # print(query_tokens)
+            add_token_usage(query_tokens, 'user query tokens', 'query embeddings')
+            print("5")
+
+            query_filter = {}
+            # if file_hash:
+            #     query_filter["file_hash"] = file_hash
+            # if selected_page:
+            #     query_filter["page"] = int(selected_page)
+
+            collection = croma_client.get_collection(collection_name)
+
             try:
-                results = collection.get(
-                    where={"source": doc_name},
-                    limit=1
+                print("6")
+                print(collection.get())
+                results = collection.query(
+                    query_embeddings=[query_embedding],
+                    n_results=2,
+                    # where=query_filter
                 )
-                print(bool(results and results.get("ids")))
-                return bool(results and results.get("ids"))
-            except Exception as e:
-                st.error(f"Error checking vector DB for file: {e}")
-                return False
-        
-        def add_doc_chunks_to_db(chunks, doc_name, doc_type):
-            try:
-                for idx, chunk in enumerate(chunks):
-                    st.write(f"Embedding chunk {idx} length: {len(chunk)}")  # Debug chunk text length
-                    print(chunk)
-                    embedding = get_embedding(chunk)
-                    if embedding is None:
-                        st.error(f"Embedding failed for chunk {idx}")
-                        continue
-                    st.write(f"Embedding vector dimension: {len(embedding)}")  # Must match collection dimension
-                    chunk_id = f"{doc_name}_{idx}"
-                    collection.upsert(
-                        documents=[chunk],
-                        embeddings=[embedding],
-                        ids=[chunk_id],
-                        metadatas=[{"source": doc_name, "type": doc_type, "chunk_idx": idx}]
-                    )
-            except Exception as e:
-                st.error(f"Exception in add_doc_chunks_to_db: {e}")
-                import traceback
-                st.error(traceback.format_exc())
+                print("7")
+                documents_list = results["documents"][0]
+                metadata_list = results["metadatas"][0]
 
-        def semantic_search(query, top_n=5):
-            query_embedding = get_embedding(query)
-            results = collection.query(
-                query_embeddings=[query_embedding],
-                n_results=top_n,
-                include=["documents", "metadatas"]
-            )
-            docs = results.get("documents", [[]])[0]
-            metas = results.get("metadatas", [[]])[0]
-            # Filter out empty/filler results
-            filtered = [(doc, meta) for doc, meta in zip(docs, metas) if doc]
-            return filtered
-        
-        # ------------- Streamlit App ------------- 
-        st.write("Semantic Document Q&A with ChromaDB")
-
-        if uploaded_files:
-            st.write("first")
-            for uploaded in uploaded_files:
-                st.write("second")
-                doc_name = uploaded.name
-                if uploaded.name.endswith(".pdf"):
-                    st.write("third")
-                    if is_file_uploaded(doc_name):
-                        st.write("fourth")
-                        st.warning(f"{doc_name} is already in the vector database!")
-                    else:
-                        st.info(f"Processing PDF: {doc_name}")
-                        st.write("fifth")
-                        chunks = chunk_pdf(uploaded)
-                        st.write("sixth")
-                        try:
-                            st.write("Before adding chunks")
-                            add_doc_chunks_to_db(chunks, doc_name, "pdf")
-                            st.write("After adding chunks")
-                        except Exception as e:
-                            st.error(f"Error during add_doc_chunks_to_db: {e}")
-                            import traceback
-                            st.error(traceback.format_exc())
-                        # add_doc_chunks_to_db(chunks, doc_name, "pdf")
-                        # st.write("seventh")
-                        # st.success(f"Indexed {len(chunks)} chunks from {doc_name}")
-
-                elif uploaded.name.endswith(".pptx"):
-                    if is_file_uploaded(doc_name):
-                        st.warning(f"{doc_name} is already in the vector database!")
-                    else:
-                        st.info(f"Processing PPTX: {doc_name}")
-                        chunks = chunk_pptx(uploaded)
-                        add_doc_chunks_to_db(chunks, doc_name, "pptx")
-                        st.success(f"Indexed {len(chunks)} chunks from {doc_name}")
+                if not documents_list or not documents_list[0].strip():
+                    st.warning("❌ No relevant data found. Please upload a related PDF.")
                 else:
-                    st.warning(f"Unsupported file: {doc_name}")
- 
-        # --- Semantic Search First ---
-        if kb_query:
-            search_results = semantic_search(kb_query, top_n=5)
-            if search_results:
-                st.write("**Relevant Excerpts from Database:**")
-                for text, meta in search_results:
-                    st.markdown(f"*File*: `{meta['source']}` | *Type*: `{meta['type']}`")
-                    st.markdown(f"> {text}")
-                # (Optional) Send only retrieved chunks to LLM for synthesis:
-                context = "\n".join(text for text, _ in search_results)
-                try:
-                    synthesis_prompt = f"""
-                    Based on the following information from various sources:
-                    {context}
-                    
-                    Provide a comprehensive answer to: {kb_query}
-                    
-                    Requirements:
-                    1. Synthesize all relevant information
-                    2. For each piece of information, cite its source (PPT or PDF filename)
-                    3. Present information in a clear, logical flow
-                    4. Focus only on relevant insights
-                    5. Format the response as follows:
-                        - Main answer with insights
-                        - Sources section listing which files contributed to the answer
-                    """
-                                
-                    final_response = client.chat.completions.create(
-                        model="gpt-4o",
-                        messages=[
-                            {"role": "system", "content": "You are synthesizing information from multiple sources, providing clear answers with proper source citations."},
-                            {"role": "user", "content": synthesis_prompt}
-                        ],
-                        temperature=0,
-                        max_tokens=1000
-                    )
-                    tokens_used = final_response.usage.total_tokens
-                    add_token_usage(tokens_used, "final response", usage_type="Unstructured Data")
-                    final_insight = final_response.choices[0].message.content
-                    st.write(final_insight)
-                    print(final_response.usage, 'Final response')
-                    syn_insights = final_insight
-                except Exception as e:
-                    if st.session_state.debug_mode:
-                        st.error(f"Error synthesizing responses: {str(e)}")
-                    st.error("An error occurred while processing your query. Please try again.")
-            else:
-                st.warning("No relevant chunks found in vector database!")
+                    page_texts = []
+                    chart_titles = []
+                    image_paths = []
 
-        elif not uploaded_files:
-            st.info("Please upload a document or ask a question to get started.")
-        # Till here
+                    for doc_text, metadata in zip(documents_list, metadata_list):
+                        page_texts.append(doc_text)
+
+                        titles_str = metadata.get("chart_titles", "")
+                        titles_list = titles_str.split("-*&*-")
+                        chart_titles.extend(titles_list)
+
+                        image_str = metadata.get("image_paths", "")
+                        image_paths_list = image_str.split("-*&*-")
+                        image_paths.extend(image_paths_list)
+
+                    combined_page_text = "\n\n".join(page_texts)
+
+                    answer, total_tokens_gpt = ask_gpt4o(
+                        question=kb_query,
+                        page_text=combined_page_text,
+                        image_paths=image_paths,
+                        chart_titles=chart_titles,
+                    )
+
+                    add_token_usage(total_tokens_gpt, "GPT Tokens", "For GPT-4o")
+                    
+                    st.markdown("### ✅ Answer")
+                    st.write(answer)
+
+                    with st.expander("📄 Page Content Used"):
+                        st.write(combined_page_text)
+
+                    with st.expander("📌 Chart Titles"):
+                        st.write(chart_titles)
+
+                    if image_paths:
+                        st.markdown("### 🖼️ Chart Images")
+                        for img_path in image_paths:
+                            st.image(img_path, caption=img_path)
+
+            except Exception as e:
+                st.error(f"Error querying vector database: {e}")
+        
 
     # ---- End your inline logic ----
     st.session_state.should_query_kb = False
@@ -544,7 +479,7 @@ with tab1:
     if st.session_state.triangulation:
         syn_dataframe = ""
         syn_insights = ""
-        if not uploaded_files:
+        if not uploaded_pdfs:
                 st.warning("Please Upload files for Text extraction to process Triangulation analysis!")
         with st.spinner("Triangulation analysis..."):
             y_processor = st.session_state.query_processor

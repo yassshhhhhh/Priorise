@@ -9,6 +9,7 @@
 !Logo.jpg
 !packages.txt
 !utils.py
+!pdf_images.py
 
 # (Optional) Allow .gitignore itself to be tracked
 !.gitignore
