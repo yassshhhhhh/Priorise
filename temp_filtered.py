@@ -185,40 +185,22 @@ kpi_dict = {
     },
     "Household Penetration Growth": {
         "definition": "Difference in penetration percentage between two periods",
-        "logic": ("""(
-                SELECT
-                    {filters},
-                    (
-                        (AVG(CASE WHEN period = {end_period} THEN penetration_percentage END))
-                        -
-                        (AVG(CASE WHEN period = {start_period} THEN penetration_percentage END))
-                    ) AS Household_Penetration_Growth
-                FROM
-                    {table_name}
-                WHERE
-                    {filters}
-                GROUP BY
-                    {filters};
-            )"""),
+        "logic": """ Logic: 
+                    SELECT dimension_column,
+                        AVG(CASE WHEN year = {end_year} THEN penetration_percentage END) -
+                        AVG(CASE WHEN year = {start_year} THEN penetration_percentage END) AS household_penetration_growth
+                    FROM table
+                    WHERE year IN ({start_year}, {end_year})
+                    GROUP BY dimension_column""",
         "tables": ["PRI_iop_hh_consumption"],
         "main_keyword": ["household"],
         "keywords": ["household", "penetration", "growth", "points", "yearly change"]
     },
     "Penetration": {
         "definition": "Percentage of total market households that bought the brand/category",
-        "logic": ("""(
-                SELECT
-                    {filters},
-                    (
-                       (Household Market / Total Market Household) * 100
-                    ) AS Penetration
-                FROM
-                    {table_name}
-                WHERE
-                    {filters}
-                GROUP BY
-                    {filters};
-            )"""),
+        "logic": "(SUM(household) * 100.0 / NULLIF(SUM(SUM(household)) OVER (PARTITION BY year), 0))",
+        "group_by": ["market", "year"],
+        "required_filters": ["item", "year"],
         "tables": ["PRI_iop_hh_consumption"],
         "main_keyword": ["penetration"],
         "keywords": ["Household","penetration", "market", "state"]
@@ -1136,7 +1118,7 @@ class SmartQueryEngine:
         relevant_tables = []
 
         # Priority fallback checks first
-        if any(k in prompt_l for k in ['household', 'penetration', 'hh', 'average consumption', 'average frequency', 'brands bought', 'occasions', 'average spent', 'household', 'household growth percentage', 'penetration percentage', 'share of requirements by value', 'share of requirements by volume']):
+        if any(k in prompt_l for k in ['household', 'penetration', 'hh', 'average consumption', 'average frequency', 'brands bought', 'occasions', 'average spent', 'average amount spent', 'household', 'household growth percentage', 'penetration percentage', 'share of requirements by value', 'share of requirements by volume']):
             relevant_tables.append('PRI_iop_hh_consumption')
 
         if any(k in prompt_l for k in ["brand loss", "gain", "repertoire", "brand_net_shift"]):
@@ -1512,6 +1494,23 @@ class SmartQueryEngine:
             )
             blocks.append(block)
         return "\n\n".join(blocks)
+    
+    def fetch_table_names(self):
+        query = """
+            SELECT table_name
+            FROM information_schema.tables
+            WHERE table_schema = 'public'
+            AND table_type = 'BASE TABLE';
+        """
+        try:
+            with psycopg2.connect(**self.db_config) as conn:
+                with conn.cursor() as cur:
+                    cur.execute(query)
+                    tables = cur.fetchall()
+            return [table[0] for table in tables]
+        except Exception as e:
+            print(f"Failed to fetch table names: {e}")
+            return []
 
     # Gather Schema related to table.
     def fetch_table_schema(self, table_name):
@@ -1551,6 +1550,113 @@ class SmartQueryEngine:
         except Exception as e:
             print(f"Failed to fetch column names for {table_name}: {e}")
             return []
+        
+    # Updated on 10/10/2025
+    def is_natural_language_query_safe(self, user_query: str) -> bool:
+        system_prompt = """
+        You are a SQL intent classifier.
+
+        Given a user question in natural language, determine if the question intends to only *read* data (i.e. SELECT, summarize, filter) or *modify* data (i.e. INSERT, DELETE, UPDATE, CREATE, DROP, etc.).
+
+        Respond only with:
+        - "SAFE" for read-only intent
+        - "UNSAFE" if the user seems to want to modify data
+
+        Classify conservatively. If unsure, return "UNSAFE".
+        """
+
+        try:
+            response = self.client.chat.completions.create(
+                model="gpt-4o-mini", 
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_query}
+                ],
+                temperature=0,
+                max_tokens=300  # Limit to prevent runaway usage
+            )
+            extracted_text = response.choices[0].message.content
+            total_tokens = response.usage.total_tokens
+
+            return extracted_text, total_tokens 
+
+        except Exception as e:
+            print(f"⚠️ Error during LLM call: {e}")
+            return "ERROR", 0 
+    
+    # Updated on 10/08/2025
+    # Implementing filtering agent.
+
+    def filtering_agent(self, prompt:str, relevant_schema:str):
+        filtering_prompt = f"""
+                            You're a filtering assistant. Extract filter conditions from the user's query.
+                            Match them to columns in this schema:
+                            {relevant_schema}
+
+                            - Output a valid WHERE or HAVING clause only.
+                            - Use LOWER(...) LIKE '%value%' or ILIKE for all string matches.
+                            - Normalize user input to match known database values. For example: 'aloevera' → 'aloe vera', 'greentea' → 'green tea'. Use these normalized terms in LIKE filters.
+                            - Never use '=' for strings.
+                            - Use AND, OR, NOT as needed to reflect intent.
+                            - Wrap OR conditions in parentheses.
+                            - Normalize values if needed.
+                            - Output SQL only — no explanations or extra text.
+                            """
+        try:
+            response = self.client.chat.completions.create(
+                model="gpt-4o-mini", 
+                messages=[
+                    {"role": "system", "content": filtering_prompt},
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0,
+                max_tokens=300  # Limit to prevent runaway usage
+            )
+            extracted_text = response.choices[0].message.content
+            total_tokens = response.usage.total_tokens
+            print(total_tokens)
+
+            if not extracted_text.strip().upper().startswith(("WHERE", "HAVING")):
+                return "ERROR", total_tokens
+
+            return extracted_text, total_tokens 
+
+        except Exception as e:
+            print(f"⚠️ Error during LLM call: {e}")
+            return "ERROR", 0
+
+    def describe_sql(self, sql_query:str):
+        des_prompt = """
+                        You are a SQL explanation assistant.
+
+                        Given a SQL query, explain clearly and concisely what the query does. Focus on:
+                        - What is being calculated
+                        - What filters are applied
+                        - How the result is grouped
+                        - What the metric means
+
+                        Write in 2–3 natural language sentences. Avoid bullet points or SQL syntax. Do not include the SQL query. Be precise but not overly technical.
+                        """
+        try:
+            response = self.client.chat.completions.create(
+                model="gpt-4o-mini", 
+                messages=[
+                    {"role": "system", "content": des_prompt},
+                    {"role": "user", "content": sql_query}
+                ],
+                temperature=0,
+                max_tokens=300  # Limit to prevent runaway usage
+            )
+            extracted_text = response.choices[0].message.content
+            total_tokens = response.usage.total_tokens
+
+            return extracted_text, total_tokens 
+
+        except Exception as e:
+            print(f"⚠️ Error during LLM call: {e}")
+            return "ERROR", 0   
+
+    # Till here
 
     def generate_synthesis_text(self, prompt:str, sql_dataframe, insights_text: str):
         if isinstance(sql_dataframe, pd.DataFrame):
@@ -1586,7 +1692,7 @@ class SmartQueryEngine:
 
         except Exception as e:
             print(f"⚠️ Error during LLM call: {e}")
-            return "ERROR", int(response.usage.total_tokens)
+            return "ERROR", 0
 
 
     def generate_compare_sql(self, prompt: str):
@@ -1786,16 +1892,22 @@ class SmartQueryEngine:
         metric_section = self.build_metric_section(relevant_kpis)
         print(metric_section)
 
+        # For Filtering Agent
+        filters, filter_tokens = self.filtering_agent(prompt=prompt, relevant_schema=relevant_full_schema)
+        print(filters)
+        # guardrails = "Use 'item_type' column in SQL instead of 'item' column"
         system_prompt = (
             f'You are a Postgres SQL expert.\n'
+            # f'Use this guardrails: {guardrails}.'
             f"Table Schema: {relevant_full_schema}"
             f"{metric_section}\n"
+            f"Filters (inject these if relevant):\n{filters}\n"
             """ *** RULES ***
             - Use only the table and columns above (no schema prefixes). If a table starts with a capital letter, wrap its name in double quotes. 
             - Prevent division by zero (use NULLIF or CASE).
             - If the user query includes time filters (e.g., year or month) use year column from the table, always add the time filter explicitly as a separate column in the SELECT clause (e.g., EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS year), even if it is also used in the WHERE clause.
             - Whenever there is a string comparision always perform the comparision in the same case(lower or upper) in the SQL query.
-            - Match the condition strings given by the users to the nearest possible value in the conditional columns. For Example: If user is asking about 'aloevera' the user intends to enquire about 'aloe vera' form the fragrance_ingredients column. For example: LOWER(market) like '%urban%'
+            - Match the condition strings given by the users to the nearest possible value in the conditional columns using LOWER(column) LIKE '%value%' for flexible partial matching, unless exact match is required by context.
             - Respond only with the SQL query.
             - Do NOT include any explanation, commentary, or markdown.
             - Output ONLY one valid SQL statement starting with SELECT or WITH.
@@ -1821,11 +1933,11 @@ class SmartQueryEngine:
             print("\n=== LLM RAW SQL OUTPUT ===\n", sql, "\n==========================")
         except Exception as e:
             print(f"⚠️ Error during LLM call: {e}")
-            return "ERROR", int(response.usage.total_tokens)
+            return "ERROR", int(response.usage.total_tokens) + int(filter_tokens)
 
         if sql.upper().startswith(("SELECT", "WITH")) or sql.strip() == "ERROR":
-            return sql, int(response.usage.total_tokens)
-        return "ERROR", int(response.usage.total_tokens)
+            return sql, int(response.usage.total_tokens) + int(filter_tokens)
+        return "ERROR", int(response.usage.total_tokens) + int(filter_tokens)
     
         # Till Here "Giving only relevant Schema, kpi's to llm"
 
@@ -2221,7 +2333,12 @@ if __name__ == "__main__":
     # test_query = "Give yearly sales unit and volume comparison of aloevera products" 
     # test_query = "Give comparison of aloevera products to green tea products" 
     # test_query = "How do the sales of Brand 1 compare to those of all other brands?" 
-    test_query = "What is the penetration of soap in urban and rural markets by state" 
+    # test_query = "What is the penetration of soap in urban and rural markets by state in the year 2021" 
+    # test_query = "what is the average consumption of soap in urban and rural markets by state in the year 2021?" 
+    # test_query = "how has the household penetration growth of soap changed in urban and rural markets by state from 2020 to 2021?" 
+    # test_query = "what is the average frequency of soap purchase in urban and rural markets by state in the year 2021?" 
+    # test_query = "what is the average amount spent on soap in urban and rural markets by state in the year 2021?" 
+    test_query = "how does the penetration of soap in urban and rural markets by state in 2021 compare to the average number of brands bought?" 
 
     result = processor.process_query(test_query)
     print(result)
@@ -2245,9 +2362,34 @@ if __name__ == "__main__":
     )
     
     # Use the original prompt or de-anonymized prompt for SQL generation
-    sql, tokens_used = smart_engine.generate_simple_sql(result["original_query"])
+    sql, tokens_used = smart_engine.generate_simple_sql(test_query)
     print(sql)
     print(tokens_used)
+
+    # des_sql, toke = smart_engine.describe_sql(sql)
+    # print(des_sql)
+    # print(toke)
+
+    # Filtering Agent:
+    # schema_table = smart_engine.fetch_table_schema("PRI_iop_hh_consumption")
+    # print(schema_table)
+    # filters, tokens = smart_engine.filtering_agent(test_query, schema_table)
+    # print(filters)
+    # print(tokens)
+
+    # Is Natural Language query is safe
+    
+
+    # table_names = smart_engine.fetch_table_names()
+    # print(table_names)
+
+    # column_names = smart_engine.fetch_column_names("PRI_sales_rms")
+    # print(column_names)
+
+    # is_safe, tok = smart_engine.is_natural_language_query_safe(user_query="Give the table names from the database")
+    # print(is_safe)
+    # print(tok)
+
 
     # sql, tokens_used = smart_engine.generate_compare_sql(result["original_query"])
     # print(sql)

@@ -84,6 +84,8 @@ if 'triangulation' not in st.session_state:
     st.session_state['triangulation'] = None
 if 'main_answer_df' not in st.session_state:
     st.session_state['main_answer_df'] = None
+if 'main_answer_des' not in st.session_state:
+    st.session_state['main_answer_des'] = None
 if "database_previous_prompts" not in st.session_state:
     st.session_state.database_previous_prompts = []
 if "last_generated_sql" not in st.session_state:
@@ -274,12 +276,29 @@ with tab1:
     # Sidebar content
     with st.sidebar:
         st.image("Logo.jpg", width=280)
-        selected_function = st.selectbox("Choose a function", list(frequently_asked_prompts_by_function.keys()))
-        with st.expander("Frequently Asked Prompts"):
-            st.write(f"Here are some frequently asked questions for the {selected_function} function:")
-            for i, prompt in enumerate(frequently_asked_prompts_by_function[selected_function], 1):
-                st.write(f"{i}. {prompt}")
-        st.subheader("Upload Your Datasets")
+        # selected_function = st.selectbox("Choose a function", list(frequently_asked_prompts_by_function.keys()))
+        # with st.expander("Frequently Asked Prompts"):
+        #     st.write(f"Here are some frequently asked questions for the {selected_function} function:")
+        #     for i, prompt in enumerate(frequently_asked_prompts_by_function[selected_function], 1):
+        #         st.write(f"{i}. {prompt}")
+        # st.subheader("Upload Your Datasets")
+
+        smart_engine = st.session_state.engine
+        table_names = smart_engine.fetch_table_names()
+
+        # Sidebar for table selection
+        selected_table = st.sidebar.selectbox("Select a Table", table_names)
+        if selected_table:
+            # Expander for schema or columns
+            with st.sidebar.expander(f"Columns for '{selected_table}'"):
+                column_names = smart_engine.fetch_column_names(selected_table)
+                # schema_description = smart_engine.fetch_table_schema(selected_table)
+            
+                for name in column_names:
+                    st.markdown(name)
+                
+                # st.subheader("Schema Description")
+                # st.text(schema_description)
 
         uploaded_pdfs = st.file_uploader("Upload one or more PDFs", type=["pdf"], accept_multiple_files=True)
         file_hash = None
@@ -349,23 +368,33 @@ with tab1:
     st.subheader("How can I help you?")
     temp_query = st.text_input("Enter your question:")
 
+    # For safety checks
+    temp_e = st.session_state.engine
+
     # Ask button and save query to chat history
     col1, col2, col3, empty_col = st.columns([0.9, 1.6, 1, 1.8])
     with col1:
         if st.button("Sql Query", key="ask_btn"):
             if temp_query:
-                # Reset token usage for the new query
                 st.session_state.current_query_token_usage = 0
+                safe, tok = temp_e.is_natural_language_query_safe(temp_query)
+                add_token_usage(tok, "Safety check", "checking for readonly")
+                if safe == "SAFE":
+                    # Reset token usage for the new query
 
-                st.session_state.should_query = True
-                st.session_state['chat_history'].append({"query": temp_query, "response": None})
-                st.session_state.current_query = temp_query  # Store the current query
-                # Updated
-                st.session_state.should_run_filtered = True
-                st.session_state.last_query = temp_query
-                st.session_state['main_answer_df'] = None
-                st.session_state.database_previous_prompts.append(temp_query)
-    
+                    st.session_state.should_query = True
+                    st.session_state['chat_history'].append({"query": temp_query, "response": None})
+                    st.session_state.current_query = temp_query  # Store the current query
+                    # Updated
+                    st.session_state.should_run_filtered = True
+                    st.session_state.last_query = temp_query
+                    st.session_state['main_answer_df'] = None
+                    st.session_state['main_answer_des'] = None
+                    st.session_state.database_previous_prompts.append(temp_query)
+
+                else:
+                    st.toast("This application only supports **read-only** SQL queries. CRUD operations are not allowed.", icon="⚠️")
+        
     with col2:
         if st.button("Query Knowledge Base", key="kb_btn"):
             if temp_query:
@@ -377,10 +406,15 @@ with tab1:
         if st.button("Triangulation", key="Tri_btn"):
             if temp_query:
                 st.session_state.current_query_token_usage = 0
-                st.session_state.should_query = True
-                st.session_state.current_query = temp_query
-                st.session_state.last_query = temp_query
-                st.session_state.triangulation = True
+                safe, tok = temp_e.is_natural_language_query_safe(temp_query)
+                add_token_usage(tok, "Safety check", "checking for readonly")
+                if safe == "SAFE":
+                    st.session_state.should_query = True
+                    st.session_state.current_query = temp_query
+                    st.session_state.last_query = temp_query
+                    st.session_state.triangulation = True
+                else:
+                    st.toast("CRUD operations are not allowed during triangulation.", icon="⚠️")
 
 
     if temp_query:
@@ -390,6 +424,7 @@ with tab1:
 
     if st.session_state.get('should_query_kb', False):
         st.session_state['main_answer_df'] = None #Setting it to none because is should not display the main answer Dataframe.
+        st.session_state['main_answer_des'] = None #Setting it to none because is should not display the main answer Description.
         # ---- Start your inline logic here ----
         kb_query = st.session_state.current_query
         # st.write(f"Querying Knowledge Base for: {kb_query}")
@@ -509,11 +544,14 @@ with tab1:
                 cleaned_query = fixed_sql.replace("```sql", "").replace("```", "").replace("\n", "").strip()
                 try:
                     result_df = engine.execute_sql(cleaned_query)
+                    des_sql, toke = engine.describe_sql(cleaned_query)
+                    add_token_usage(toke, "SQL description", "For Description")
                     st.session_state['last_generated_sql'] = cleaned_query
                     st.session_state['query_sql_map'][result["original_query"]] = cleaned_query
                     # st.dataframe(result_df)
                     # For Showing Initial Sql table
                     st.session_state['main_answer_df'] = result_df
+                    st.session_state['main_answer_des'] = des_sql
                     print(result_df)
                     print(type(result_df))
                     syn_dataframe = result_df
@@ -525,11 +563,14 @@ with tab1:
             elif validation_results["successful"]:
                 try:
                     result_df = engine.execute_sql(init_sql)
+                    des_sql, toke = engine.describe_sql(init_sql)
+                    add_token_usage(toke, "SQL description", "For Description")
                     st.session_state['last_generated_sql'] = init_sql
                     st.session_state['query_sql_map'][result["original_query"]] = init_sql
                     # st.dataframe(result_df)
                     # For Showing Initial Sql table
                     st.session_state['main_answer_df'] = result_df
+                    st.session_state['main_answer_des'] = des_sql
                     # print(result_df.to_string())
                     # print(type(result_df))
                     syn_dataframe = result_df
@@ -818,11 +859,14 @@ with tab1:
                 cleaned_query = fixed_sql.replace("```sql", "").replace("```", "").replace("\n", "").strip()
                 try:
                     result_df = engine.execute_sql(cleaned_query)
+                    des_sql, toke = engine.describe_sql(cleaned_query)
+                    add_token_usage(toke, "SQL description", "For Description")
                     st.session_state['last_generated_sql'] = cleaned_query
                     st.session_state['query_sql_map'][result["original_query"]] = cleaned_query
                     # st.dataframe(result_df)
                     # For Showing Initial Sql table
                     st.session_state['main_answer_df'] = result_df
+                    st.session_state['main_answer_des'] = des_sql
                 except Exception as e:
                     # st.error(f"Failed to execute SQL: {e}")
                     st.write("There's no data related to the question in the database.")
@@ -830,11 +874,14 @@ with tab1:
             elif validation_results["successful"]:
                 try:
                     result_df = engine.execute_sql(init_sql)
+                    des_sql, toke = engine.describe_sql(init_sql)
+                    add_token_usage(toke, "SQL description", "For Description")
                     st.session_state['last_generated_sql'] = init_sql
                     st.session_state['query_sql_map'][result["original_query"]] = init_sql
                     # st.dataframe(result_df)
                     # For Showing Initial Sql table
                     st.session_state['main_answer_df'] = result_df
+                    st.session_state['main_answer_des'] = des_sql
                 except Exception as e:
                     st.write("There's no data related to the question in the database.")
 
@@ -852,6 +899,7 @@ with tab1:
                 st.session_state.filtered_results = filtered_result
                 st.session_state.intent_type = "simple"
                 st.session_state.should_run_filtered = False
+                st.session_state.should_show_selection = False
             if y_intent == 'compare':
                 st.session_state.filtered_results = filtered_result
                 st.session_state.intent_type = "compare"
@@ -867,7 +915,7 @@ with tab1:
                 st.session_state.should_show_selection = True
 
     # --- Always Show Main Answer Table --- #
-    if st.session_state['main_answer_df'] is not None:
+    if st.session_state['main_answer_df'] is not None and st.session_state['main_answer_des'] is not None:
         
         df_to_show = st.session_state['main_answer_df'].copy()
         # Format numeric columns with commas and two decimals
@@ -878,6 +926,7 @@ with tab1:
 
         # Show without index
         st.dataframe(df, hide_index=True)
+        st.write(st.session_state['main_answer_des'])
 
 
     # ----- For Analysis Intent: Show Checklist ----
@@ -965,20 +1014,26 @@ with tab1:
                     add_token_usage(fix_results['fixed_results'][0]['token_used'], prompt, usage_type="For Fixing failed queries.")
                     sql_cleaned_query = sql.replace("```sql", "").replace("```", "").replace("\n", "").strip()
                     result_df = engine.execute_sql(sql_cleaned_query)
+                    des_sql, toke = engine.describe_sql(sql_cleaned_query)
+                    add_token_usage(toke, "SQL description", "For Description")
                     st.session_state['query_sql_map'][prompt] = sql_cleaned_query
                     df = result_df.copy()
                     # Reset index to remove index column from output
                     # Function for Formatting DF
                     df = format_df(df)
                     st.dataframe(df, hide_index=True)
+                    st.write(des_sql)
                     
                 elif validation_results["successful"]:
                     result_df = engine.execute_sql(sql)
+                    des_sql, toke = engine.describe_sql(sql)
+                    add_token_usage(toke, "SQL description", "For Description")
                     st.session_state['query_sql_map'][prompt] = sql
                     df = result_df.copy()
                     # Function for Formatting DF
                     df = format_df(df)
                     st.dataframe(df, hide_index=True)
+                    st.write(des_sql)
                     # sql_cleaned_query = sql.replace("```sql", "").replace("```", "").replace("\n", "").strip()
                     # result_df = engine.execute_sql(sql_cleaned_query)
                     # st.dataframe(result_df)
