@@ -98,6 +98,9 @@ if "selected_sql_for_edit" not in st.session_state:
 #     st.session_state.current_query_token_usage = 0
 # token_usage_placeholder = st.empty()
 
+if "specific_imply" not in st.session_state:
+    st.session_state['specific_imply'] = None
+
 def add_token_usage(token_count: int, query_text: str, usage_type: str = "LLM Query"):
     if "current_query_token_usage" not in st.session_state:
         st.session_state.current_query_token_usage = 0
@@ -368,6 +371,12 @@ with tab1:
     st.subheader("How can I help you?")
     temp_query = st.text_input("Enter your question:")
 
+    st.toast("Tip: Expand below to add specific implementation details!", icon="💡")
+    
+    # Expander for optional details
+    with st.expander("Add specific implementation (optional)"):
+        specific_impl = st.text_input("Implementation details", key="specific_impl")
+
     # For safety checks
     temp_e = st.session_state.engine
 
@@ -526,9 +535,9 @@ with tab1:
             engine = st.session_state.engine
 
             if y_intent == 'compare':
-                init_sql, tokens_used_for_init_sql = engine.generate_compare_sql(result["original_query"])
+                init_sql, tokens_used_for_init_sql = engine.generate_compare_sql(result["original_query"], specific_implementation=st.session_state.specific_impl)
             else:
-                init_sql, tokens_used_for_init_sql = engine.generate_simple_sql(result["original_query"])
+                init_sql, tokens_used_for_init_sql = engine.generate_simple_sql(result["original_query"], specific_implementation=st.session_state.specific_impl)
             # st.code(init_sql, language="sql")
             add_token_usage(tokens_used_for_init_sql, result["original_query"], usage_type="Initial SQL generation")
 
@@ -841,9 +850,9 @@ with tab1:
             engine = st.session_state.engine
 
             if y_intent == 'compare':
-                init_sql, tokens_used_for_init_sql = engine.generate_compare_sql(result["original_query"])
+                init_sql, tokens_used_for_init_sql = engine.generate_compare_sql(result["original_query"], specific_implementation=st.session_state.specific_impl)
             else:
-                init_sql, tokens_used_for_init_sql = engine.generate_simple_sql(result["original_query"])
+                init_sql, tokens_used_for_init_sql = engine.generate_simple_sql(result["original_query"], specific_implementation=st.session_state.specific_impl)
             # st.code(init_sql, language="sql")
             add_token_usage(tokens_used_for_init_sql, result["original_query"], usage_type="Initial SQL generation")
 
@@ -887,7 +896,7 @@ with tab1:
 
             # -------------------------------------------------------------------------------
             prompts_to_drill = st.session_state.database_previous_prompts
-            filtered_result = engine.handle_prompt(st.session_state.last_query, intent=y_intent, previous_prompts=prompts_to_drill[:-1])
+            filtered_result = engine.handle_prompt(st.session_state.last_query, intent=y_intent, specific_implementation=st.session_state.specific_impl, previous_prompts=prompts_to_drill[:-1])
             print("###############################################")
             print(filtered_result)
             if y_intent != 'simple' and y_intent != 'compare':
@@ -1009,20 +1018,21 @@ with tab1:
                 print(validation_results)
 
                 if validation_results["failed"]:
-                    fix_results = engine.fix_failed_queries_with_llm(validation_results["failed"])
-                    # print(fix_results)
-                    add_token_usage(fix_results['fixed_results'][0]['token_used'], prompt, usage_type="For Fixing failed queries.")
-                    sql_cleaned_query = sql.replace("```sql", "").replace("```", "").replace("\n", "").strip()
-                    result_df = engine.execute_sql(sql_cleaned_query)
-                    des_sql, toke = engine.describe_sql(sql_cleaned_query)
-                    add_token_usage(toke, "SQL description", "For Description")
-                    st.session_state['query_sql_map'][prompt] = sql_cleaned_query
-                    df = result_df.copy()
-                    # Reset index to remove index column from output
-                    # Function for Formatting DF
-                    df = format_df(df)
-                    st.dataframe(df, hide_index=True)
-                    st.write(des_sql)
+                    st.warning(f"Could not automatically fix failed query: {prompt}. Please review manually.")
+                    # fix_results = engine.fix_failed_queries_with_llm(validation_results["failed"])
+                    # # print(fix_results)
+                    # add_token_usage(fix_results['fixed_results'][0]['token_used'], prompt, usage_type="For Fixing failed queries.")
+                    # sql_cleaned_query = sql.replace("```sql", "").replace("```", "").replace("\n", "").strip()
+                    # result_df = engine.execute_sql(sql_cleaned_query)
+                    # des_sql, toke = engine.describe_sql(sql_cleaned_query)
+                    # add_token_usage(toke, "SQL description", "For Description")
+                    # st.session_state['query_sql_map'][prompt] = sql_cleaned_query
+                    # df = result_df.copy()
+                    # # Reset index to remove index column from output
+                    # # Function for Formatting DF
+                    # df = format_df(df)
+                    # st.dataframe(df, hide_index=True)
+                    # st.write(des_sql)
                     
                 elif validation_results["successful"]:
                     result_df = engine.execute_sql(sql)

@@ -338,7 +338,7 @@ def get_file_hash(filepath):
 
 if __name__ == "__main__":
     PDF_PATH = r"C:\Users\Yashraj\Downloads\Kantar_FMCG_Pulse__Q2__2024.pdf"
-    metadata = extract_charts_with_titles_from_pdf(PDF_PATH)
+    # metadata = extract_charts_with_titles_from_pdf(PDF_PATH)
     # print(metadata)
     # print("\nMetadata for pages:")
     # for page, data in metadata.items():
@@ -347,143 +347,143 @@ if __name__ == "__main__":
     #     for chart in data["charts"]:
     #         print(f"    - Chart Title: {chart['title']} → {chart['image']}")
 
-    # # Vector Embedding. - 9/26/25
+    # Vector Embedding. - 9/26/25
 
-    # # For hashing file content.
-    # file_hash = get_file_hash(PDF_PATH)
-    # print(file_hash)
+    # For hashing file content.
+    file_hash = get_file_hash(PDF_PATH)
+    print(file_hash)
 
-    # # Persistent, saved locally
-    # client = chromadb.PersistentClient(path=r"C:\Users\Yashraj\Desktop\Streamlit\testing-chromaDB")
+    # Persistent, saved locally
+    client = chromadb.PersistentClient(path=r"C:\Users\Yashraj\Desktop\Streamlit\testing-chromaDB")
 
-    # # IMPORTANT: Creating collection if it doesn't exists
-    # # collection = client.create_collection('metadata')
+    # IMPORTANT: Creating collection if it doesn't exists
+    # collection = client.create_collection('metadata')
 
-    # # for deleting the collection
-    #   # client.delete_collection('metadata')
+    # for deleting the collection
+      # client.delete_collection('metadata')
 
-    # embedding_model = "text-embedding-ada-002"
-    # # For Token count
-    # encoding = tiktoken.encoding_for_model(embedding_model)
-    # total_tokens_usage = 0
+    embedding_model = "text-embedding-ada-002"
+    # For Token count
+    encoding = tiktoken.encoding_for_model(embedding_model)
+    total_tokens_usage = 0
 
-    # # # Example: storing page-level chunks with embeddings
-    # # for page_num, data in metadata.items():
-    # #     text = data['text']
-    # #     charts = data['charts']
-    # #     chart_titles = [chart["title"] for chart in charts if chart["title"]]
-    # #     chart_titles_str = "-*&*-".join(chart_titles) if chart_titles else "(no titles)"
-    # #     print(chart_titles_str, "ch")
+    # # Example: storing page-level chunks with embeddings
+    # for page_num, data in metadata.items():
+    #     text = data['text']
+    #     charts = data['charts']
+    #     chart_titles = [chart["title"] for chart in charts if chart["title"]]
+    #     chart_titles_str = "-*&*-".join(chart_titles) if chart_titles else "(no titles)"
+    #     print(chart_titles_str, "ch")
 
-    # #     image_paths_list = [chart["image"] for chart in charts if chart["image"]]
-    # #     image_paths_str = "-*&*-".join(image_paths_list) if image_paths_list else ""
-    # #     print(image_paths_str, "ip")
+    #     image_paths_list = [chart["image"] for chart in charts if chart["image"]]
+    #     image_paths_str = "-*&*-".join(image_paths_list) if image_paths_list else ""
+    #     print(image_paths_str, "ip")
 
-    # #     # Combine text and chart titles for richer context
-    # #     # full_context = text + " " + " ".join(chart_titles) + " ".join(image_paths_list)
-    # #     full_context = text
+    #     # Combine text and chart titles for richer context
+    #     # full_context = text + " " + " ".join(chart_titles) + " ".join(image_paths_list)
+    #     full_context = text
 
-    # #     # Calculate tokens for embedding
-    # #     num_tokens = len(encoding.encode(full_context))
-    # #     print(f"Page {page_num} tokens: {num_tokens}", "Tokens for Page Embedding.")
-    # #     total_tokens_usage += num_tokens
+    #     # Calculate tokens for embedding
+    #     num_tokens = len(encoding.encode(full_context))
+    #     print(f"Page {page_num} tokens: {num_tokens}", "Tokens for Page Embedding.")
+    #     total_tokens_usage += num_tokens
 
-    # #     # Get embedding
-    # #     embedding_response = openai.embeddings.create(input=full_context, model=embedding_model)
-    # #     embedding = embedding_response.data[0].embedding
-    # #     print(embedding_response.usage)
-    # #     # Store in chromaDB
-    # #     collection.add(
-    # #         ids=[f"{file_hash}_page_{page_num}"],
-    # #         documents=[full_context],
-    # #         embeddings=[embedding],
-    # #         metadatas=[{"page": page_num, "chart_titles": chart_titles_str, "image_paths": image_paths_str, "file_hash": file_hash}]
-    # #     )
+    #     # Get embedding
+    #     embedding_response = openai.embeddings.create(input=full_context, model=embedding_model)
+    #     embedding = embedding_response.data[0].embedding
+    #     print(embedding_response.usage)
+    #     # Store in chromaDB
+    #     collection.add(
+    #         ids=[f"{file_hash}_page_{page_num}"],
+    #         documents=[full_context],
+    #         embeddings=[embedding],
+    #         metadatas=[{"page": page_num, "chart_titles": chart_titles_str, "image_paths": image_paths_str, "file_hash": file_hash}]
+    #     )
 
-    # # IMPORTANT: Getting collection it it exists.
-    # collection = client.get_collection('testmetadata')
-    # # print(collection.get())
+    # IMPORTANT: Getting collection it it exists.
+    collection = client.get_collection('testmetadata')
+    # print(collection.get())
 
-    # # To query:
-    # user_query = "What is the FMCG quarterly growth in urban India?"
+    # To query:
+    user_query = "What is the FMCG quarterly growth in Urban India?"
 
-    # # query_tokens = len(encoding.encode(user_query))
-    # # print(query_tokens, "Tokens for Query Embedding.")
-    # # total_tokens_usage += query_tokens
-    # # print(total_tokens_usage)
+    # query_tokens = len(encoding.encode(user_query))
+    # print(query_tokens, "Tokens for Query Embedding.")
+    # total_tokens_usage += query_tokens
+    # print(total_tokens_usage)
 
-    # query_emb = openai.embeddings.create(input=user_query, model=embedding_model)
-    # query_embedding = query_emb.data[0].embedding
-    # print(query_emb.usage)
+    query_emb = openai.embeddings.create(input=user_query, model=embedding_model)
+    query_embedding = query_emb.data[0].embedding
+    print(query_emb.usage)
 
-    # results = collection.query(
-    #     query_embeddings=[query_embedding],
-    #     n_results=1,
-    #     where={"page": 3},
-    #     # metric="cosine"
-    # )
-    # print("Semantic Search Results")
-    # print(results)
+    results = collection.query(
+        query_embeddings=[query_embedding],
+        n_results=1,
+        where={"page": 3},
+        # metric="cosine"
+    )
+    print("Semantic Search Results")
+    print(results)
 
-    # documents_list = results["documents"][0]   # List of matched doc texts
-    # metadata_list = results["metadatas"][0]   # Corresponding metadata dicts
+    documents_list = results["documents"][0]   # List of matched doc texts
+    metadata_list = results["metadatas"][0]   # Corresponding metadata dicts
 
 
-    # page_texts = []
-    # chart_titles = []
-    # image_paths = []
+    page_texts = []
+    chart_titles = []
+    image_paths = []
 
-    # for doc_text, metadata in zip(documents_list, metadata_list):
-    #     # Append document text
-    #     page_texts.append(doc_text)
+    for doc_text, metadata in zip(documents_list, metadata_list):
+        # Append document text
+        page_texts.append(doc_text)
 
-    #     # Extract chart titles, split by comma if present, else just one title
-    #     titles_str = metadata.get("chart_titles", "")
-    #     titles_list = titles_str.split("-*&*-")
-    #     chart_titles.extend(titles_list)
+        # Extract chart titles, split by comma if present, else just one title
+        titles_str = metadata.get("chart_titles", "")
+        titles_list = titles_str.split("-*&*-")
+        chart_titles.extend(titles_list)
 
-    #     image_str = metadata.get("image_paths", "")
-    #     image_paths_list = image_str.split("-*&*-")
-    #     image_paths.extend(image_paths_list)
+        image_str = metadata.get("image_paths", "")
+        image_paths_list = image_str.split("-*&*-")
+        image_paths.extend(image_paths_list)
 
-    # # Combine all page texts into one string
-    # combined_page_text = "\n\n".join(page_texts)
+    # Combine all page texts into one string
+    combined_page_text = "\n\n".join(page_texts)
 
-    # print(combined_page_text)
-    # print(chart_titles)
-    # print(image_paths)
+    print(combined_page_text)
+    print(chart_titles)
+    print(image_paths)
 
-    # answer, tokens = ask_gpt4o(
-    #     question=user_query,
-    #     page_text=combined_page_text,
-    #     image_paths=image_paths,
-    #     chart_titles=chart_titles,
-    # )
+    answer, tokens = ask_gpt4o(
+        question=user_query,
+        page_text=combined_page_text,
+        image_paths=image_paths,
+        chart_titles=chart_titles,
+    )
 
-    # print (f"QUESTION: {user_query}")
-    # print ("-------------------------------------")
-    # print (f"ANSWER: {answer}")
+    print (f"QUESTION: {user_query}")
+    print ("-------------------------------------")
+    print (f"ANSWER: {answer}")
 
     # Till here
 
-    # Example of how to use find_relevant_metadata to get content and image for a given question
-    question = "What is the FMCG quarterly growth in Urban India?"
-    relevant_metadata = find_relevant_metadata(question, metadata)
+    # # Example of how to use find_relevant_metadata to get content and image for a given question
+    # question = "What is the FMCG quarterly growth in Urban India?"
+    # relevant_metadata = find_relevant_metadata(question, metadata)
 
-    if relevant_metadata:
-        print("\nRelevant metadata for the question:")
-        # print(f"Text: {relevant_metadata['text'][:200]}...")  # Show first 200 chars of text
-        for chart in relevant_metadata["charts"]:
-            print(f"  Chart Title: {chart['title']} → {chart['image']}")
-    else:
-        print("\nNo relevant metadata found for the question.")
+    # if relevant_metadata:
+    #     print("\nRelevant metadata for the question:")
+    #     # print(f"Text: {relevant_metadata['text'][:200]}...")  # Show first 200 chars of text
+    #     for chart in relevant_metadata["charts"]:
+    #         print(f"  Chart Title: {chart['title']} → {chart['image']}")
+    # else:
+    #     print("\nNo relevant metadata found for the question.")
 
-    page_text = relevant_metadata["text"]
-    image_paths = [chart["image"] for chart in relevant_metadata["charts"]]
-    chart_titles = [chart["title"] for chart in relevant_metadata["charts"] if chart["title"]]
+    # page_text = relevant_metadata["text"]
+    # image_paths = [chart["image"] for chart in relevant_metadata["charts"]]
+    # chart_titles = [chart["title"] for chart in relevant_metadata["charts"] if chart["title"]]
 
-    answer, tokens = ask_gpt4o(question, page_text, image_paths, chart_titles)
-    print (f"QUESTION: {question}")
-    print ("-------------------------------------")
-    print (f"ANSWER: {answer}")
-    print (f"TOKENS: {tokens}")
+    # answer, tokens = ask_gpt4o(question, page_text, image_paths, chart_titles)
+    # print (f"QUESTION: {question}")
+    # print ("-------------------------------------")
+    # print (f"ANSWER: {answer}")
+    # print (f"TOKENS: {tokens}")

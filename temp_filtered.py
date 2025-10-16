@@ -1695,7 +1695,7 @@ class SmartQueryEngine:
             return "ERROR", 0
 
 
-    def generate_compare_sql(self, prompt: str):
+    def generate_compare_sql(self, prompt: str, specific_implementation = None):
         # Extract relevant tables and schemas (unchanged)
         relevant_tables = self.extract_relevant_table(prompt)
         relevant_tables_schema = []
@@ -1710,11 +1710,18 @@ class SmartQueryEngine:
 
         print(relevant_full_schema)
         print(metric_section)
+
+        # For Filtering Agent
+        filters, filter_tokens = self.filtering_agent(prompt=prompt, relevant_schema=relevant_full_schema)
+        print(filters)
+
         # Condensed system prompt
         compare_system_prompt = (
             f'You are a Postgres SQL expert.\n'
+            f"These are Specific implementation from the user: {specific_implementation}."
             f"Table Schema:\n{relevant_full_schema}\n"
             f"{metric_section}\n"
+            f"Filters (inject these if relevant):\n{filters}\n"
             """*** RULES ***
             - Use only listed tables/columns (no schema prefixes). Quote capitalized table names in double quotes.
             - Prevent division by zero with NULLIF or CASE.
@@ -1787,16 +1794,17 @@ class SmartQueryEngine:
             print(response.usage.total_tokens, "Total tokens For Compare intent")
             print("\n=== LLM RAW SQL OUTPUT ===\n", sql, "\n==========================")
             
-            return sql, int(response.usage.total_tokens)
+            return sql, int(response.usage.total_tokens) + int(filter_tokens)
         
         except Exception as e:
             print(f"⚠️ Error during LLM call: {e}")
             return "ERROR", 0
 
-    def generate_simple_sql(self, prompt: str) -> str:
+    def generate_simple_sql(self, prompt: str, specific_implementation = None) -> str:
 
         # Check cache first
-        if prompt in self.sql_cache:
+        print(specific_implementation, "this is SI")
+        if prompt in self.sql_cache and specific_implementation == "":
             print("Returning cached SQL query for generating SQL.")
             return self.sql_cache[prompt], 0
         
@@ -1846,38 +1854,6 @@ class SmartQueryEngine:
                 return sql, int(response.usage.total_tokens)
             return "ERROR", int(response.usage.total_tokens)
 
-         # 2. KPI/data analysis path: ONLY send required info
-        # table = self.extract_relevant_table(prompt)
-        # kpi_name, kpi_data = self.extract_relevant_kpi(prompt)
-        # if not table or not kpi_data or not kpi_name:
-        #     return "ERROR"
-
-        # cols = self.extract_relevant_columns(table, prompt)
-        # cols_str = ", ".join(cols)
-        # metric_section = (
-        #     f"KPI: {kpi_name}\nDefinition: {kpi_data.get('definition','')}\nLogic: {kpi_data.get('logic','')}"
-        # )
-
-        # # You may want to include allowed values for 1-2 key categorical fields only (optional).
-        # table_info = self.schema_json[table]
-        # cat_info = table_info.get("categorical_info", {})
-        # cat_section = ""
-        # for field in cat_info:
-        #     if field in cols:
-        #         vals = cat_info[field].get("sample_values", [])[:5]
-        #         if vals:
-        #             cat_section += f"\n{field} allowed: {', '.join(map(str, vals))}"
-        # # Preprocess prompt to expand time aliases, e.g. 'last year'
-        # prompt_fixed = self.preprocess_prompt(prompt)
-        # print(prompt_fixed)
-        # # print(cols_str)
-        # # print(cat_section)
-
-        # # Fetch schema dynamically from DB
-        # table_schema = self.fetch_table_schema(table)
-        # print(table_schema, "-------- Table Schema --------")
-        # print(metric_section, "-------- Metric Section - KPI --------")
-
         # For Relevant tables
         relevant_tables = self.extract_relevant_table(prompt) 
         relevant_tables_schema = []
@@ -1895,15 +1871,15 @@ class SmartQueryEngine:
         # For Filtering Agent
         filters, filter_tokens = self.filtering_agent(prompt=prompt, relevant_schema=relevant_full_schema)
         print(filters)
-        # guardrails = "Use 'item_type' column in SQL instead of 'item' column"
+
         system_prompt = (
             f'You are a Postgres SQL expert.\n'
-            # f'Use this guardrails: {guardrails}.'
+            f"These are Specific implementation from the user: {specific_implementation}."
             f"Table Schema: {relevant_full_schema}"
             f"{metric_section}\n"
             f"Filters (inject these if relevant):\n{filters}\n"
             """ *** RULES ***
-            - Use only the table and columns above (no schema prefixes). If a table starts with a capital letter, wrap its name in double quotes. 
+            - Use only the table and columns above (no schema prefixes). Always keep table name in double quotes.
             - Prevent division by zero (use NULLIF or CASE).
             - If the user query includes time filters (e.g., year or month) use year column from the table, always add the time filter explicitly as a separate column in the SELECT clause (e.g., EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS year), even if it is also used in the WHERE clause.
             - Whenever there is a string comparision always perform the comparision in the same case(lower or upper) in the SQL query.
@@ -1927,7 +1903,7 @@ class SmartQueryEngine:
             )
             sql = response.choices[0].message.content.strip()
             # Save to cache
-            self.sql_cache[prompt] = sql
+            # self.sql_cache[prompt] = sql
             print(response.usage, "For Analysis Questions")  # Optional: see tokens used
             print(response.usage.total_tokens, "Total tokens For Analysis Questions")
             print("\n=== LLM RAW SQL OUTPUT ===\n", sql, "\n==========================")
@@ -1936,103 +1912,10 @@ class SmartQueryEngine:
             return "ERROR", int(response.usage.total_tokens) + int(filter_tokens)
 
         if sql.upper().startswith(("SELECT", "WITH")) or sql.strip() == "ERROR":
+            self.sql_cache[prompt] = sql
             return sql, int(response.usage.total_tokens) + int(filter_tokens)
         return "ERROR", int(response.usage.total_tokens) + int(filter_tokens)
     
-        # Till Here "Giving only relevant Schema, kpi's to llm"
-
-        # # 2. KPI-based logic
-        # table_name, (kpi_name, kpi_data) = self.find_best_kpi_for_prompt(prompt)
-        # if table_name is None or kpi_name is None:
-        #     table_name = self.pick_relevant_table(prompt)
-        #     kpi_name, kpi_data = self.find_best_kpi_for_prompt(prompt, table_name)
-        #     if kpi_name is None:
-        #         # No KPI match, fallback: let LLM try a generic "performance" query,
-        #         # or return ERROR for unsupported/irrelevant prompt.
-        #         return "ERROR"
-
-        # table_info = self.schema_json[table_name]
-        # prompt_fixed = self.preprocess_prompt(prompt, table_info)
-        # table_context = self.build_table_context(table_name)
-        # metric_section = ""
-        # if kpi_data:
-        #     metric_section = self.inject_kpi_logic_into_prompt(kpi_name, kpi_data, table_info)
-        # db_name = os.getenv('DB_NAME')
-
-        # system_prompt = (
-        #     f"You are a PostgreSQL expert SQL generator.\n"
-        #     f"Use ONLY this table and exact columns/allowed values:\n"
-        #     f"{table_context}\n"
-        #     f"{metric_section}\n"
-        #     "**********IMPORTANT RULES**********\n"
-        #     "1. Use only the table shown above (no schema prefixes) and if Table name starts with Captial letters place it in double inverted commas\n"
-        #     "2. For date/time filtering, 'year', 'month', 'week', 'day' are INTEGER columns and Period column examples are 'MAT OCT''22', 'MAT OCT''23'\n"
-        #     "3. For 'last year' or similar, use the latest complete year period as shown above.\n"
-        #     f"4. Use {schema_json} for table names, column definitions and sample values. Use these values properly because you generated Sql query with column name as 'pack_sizeperiod', but the 'pack_size' and 'period' are two different columns with different meaning\n"
-        #     "5. When the query involves division, ensure that division by zero is safely handled by either using NULLIF() or a CASE statement to avoid errors."
-        #     "6. Use 'period' for time filtering, with allowed values from sample list above.\n"
-        #     "7. Do NOT include any explanation, comment, or extra text.\n"
-        #     "8. PRI_iop_hh_consumption provides insights at item, brand_filtered, and period level. Always use these three columns in SELECT."
-        #     "9. Always try understanding prompt breifly and give the sql query with repect to theprompt."
-        #     f"10. Use {queries_data} for the sample prompts and sql queries."
-        #     "11. For unsupported metrics, reply ONLY with 'ERROR'.\n"
-        #     "12. Only return a valid SQL query or 'ERROR'.\n"
-        # ) 
-
-        # messages = [
-        #     {"role": "system", "content": system_prompt},
-        #     {"role": "user", "content": prompt_fixed}
-        # ]
-        # try:
-        #     response = self.client.chat.completions.create(
-        #         model="gpt-4",
-        #         messages=messages,
-        #         temperature=0
-        #     )
-        #     print(response.usage, "For Analysis Questions")
-        #     sql = response.choices[0].message.content.strip()
-        #     print("\n=== LLM RAW SQL OUTPUT ===\n", sql, "\n==========================")
-        # except Exception as e:
-        #     print(f"⚠️ Error during LLM call: {e}")
-        #     return "ERROR"
-
-        # if sql.upper().startswith(("SELECT", "WITH")) or sql.strip() == "ERROR":
-        #     return sql
-        # return "ERROR"
-
-    # def extract_kpis_and_prompts(self, prompt: str) -> list:   
-    #      # Check cache first
-    #     if prompt in self.drill_down_cache:
-    #         print("Returning cached Drill Down Questions from query.")
-    #         return self.drill_down_cache[prompt], 0
-          
-    #     messages = [
-    #         {
-    #             "role": "system",
-    #             "content": """You are a data assistant. From the given user prompt:
-    #             1. Extract relevant KPIs (e.g., Sales Growth Percentage, Volume Growth Percentage, Share Change Value, Household Penetration Growth)
-    #             2. Create 3–5 follow-up user prompts, each focusing on one KPI or a time range for detailed analysis.
-    #             3. Always provide prompts at yearly level only.
-    #             4. Maintain context from previous prompts such as brand, category, pack type.
-    #             5. Do not repeat previously asked prompts.
-    #             Respond in this format:
-    #             KPIs: [kpi1, kpi2]
-    #             Prompts:
-    #             - prompt 1
-    #             - prompt 2
-    #             ..."""
-    #         },
-    #         {"role": "user", "content": f"Prompt: {prompt}"}
-    #     ]
-    #     response = self.client.chat.completions.create(
-    #         model="gpt-4",
-    #         messages=messages,
-    #         temperature=0
-    #     )
-    #     print(response.usage, "For Drill Down Question generation.")
-    #     print(response.usage.total_tokens, "For Drill Down Question generation.")
-    #     self.drill_down_cache[prompt] = response.choices[0].message.content.strip()
-    #     return response.choices[0].message.content.strip(), int(response.usage.total_tokens)
 
     def extract_kpis_and_prompts(self, prompt: str, previous_prompts=[]) -> tuple:
 
@@ -2120,7 +2003,7 @@ class SmartQueryEngine:
         return text_response, int(response.usage.total_tokens)
 
 
-    def handle_prompt(self, user_prompt: str, intent=None, previous_prompts=[]):
+    def handle_prompt(self, user_prompt: str, intent=None, specific_implementation=None, previous_prompts=[]):
         # intent = self.intent
         print(f"Intent: {intent}")
         if intent == "simple":
@@ -2140,7 +2023,7 @@ class SmartQueryEngine:
                     prompts.append(line)
             sql_outputs = []
             for sub_prompt in prompts:
-                sql, total_tokens_for_sql_generation = self.generate_simple_sql(sub_prompt)
+                sql, total_tokens_for_sql_generation = self.generate_simple_sql(sub_prompt, specific_implementation=specific_implementation)
                 sql = self.clean_sql(sql)
                 total_tokens_count += total_tokens_for_sql_generation
                 sql_outputs.append({"prompt": sub_prompt, "sql": sql})
@@ -2326,19 +2209,20 @@ if __name__ == "__main__":
     # How has the Household Penetration Growth changed for brands with aloevera fragrance in the last year?
     # What is the Performance of all the brand 1 bottle versus all brands combined? 
     
-    # test_query = "FMCG quarterly growth in urban market?"
+    # test_query = "FMCG quarterly growth in rural market?"
     # test_query = "How do the sales growth percentage of Brand 1 compare to those of Brand 2 last year?" 
     # test_query = "How do the sales of Brand 1 compare to those of Brand 2 last year?" 
     # test_query = "How has aloe vera soap performed for Brand 2 and Brand 7 this year compared to previous year" 
     # test_query = "Give yearly sales unit and volume comparison of aloevera products" 
     # test_query = "Give comparison of aloevera products to green tea products" 
     # test_query = "How do the sales of Brand 1 compare to those of all other brands?" 
-    # test_query = "What is the penetration of soap in urban and rural markets by state in the year 2021" 
+    test_query = "What is the penetration of soap in urban and rural markets by state in the year 2021" 
     # test_query = "what is the average consumption of soap in urban and rural markets by state in the year 2021?" 
     # test_query = "how has the household penetration growth of soap changed in urban and rural markets by state from 2020 to 2021?" 
     # test_query = "what is the average frequency of soap purchase in urban and rural markets by state in the year 2021?" 
     # test_query = "what is the average amount spent on soap in urban and rural markets by state in the year 2021?" 
-    test_query = "how does the penetration of soap in urban and rural markets by state in 2021 compare to the average number of brands bought?" 
+    # test_query = "how does the penetration of soap in urban and rural markets by state in 2021 compare to the average number of brands bought?" 
+    # test_query = "What is the average consumption of soap in UP and Gujarat markets in the year 2021?"
 
     result = processor.process_query(test_query)
     print(result)
@@ -2464,7 +2348,7 @@ if __name__ == "__main__":
 #             "port": os.getenv("DB_PORT")
 #         }
 
-# #     engine = SmartQueryEngine(client=client, intent=intent, schema_json=schema_json, db_config=DB_CONFIG)
+    # engine = SmartQueryEngine(client=client, intent=intent, schema_json=schema_json, db_config=DB_CONFIG)
 #     engine = SmartQueryEngine(
 #         client=client,
 #         # intent=intent,
@@ -2472,7 +2356,7 @@ if __name__ == "__main__":
 #         db_config=DB_CONFIG,  # This must be properly configured
 #         kpi_dict= kpi_dict
 #     )
-#     # print(engine)
+# #     # print(engine)
 #     result = engine.handle_prompt(test_query, intent=intent)
 #     print('-----------')
 #     print(result, "Debug")
