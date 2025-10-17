@@ -185,11 +185,13 @@ kpi_dict = {
     },
     "Household Penetration Growth": {
         "definition": "Difference in penetration percentage between two periods",
-        "logic": """ Logic: 
+        "logic": """
                     SELECT dimension_column,
-                        AVG(CASE WHEN year = {end_year} THEN penetration_percentage END) -
-                        AVG(CASE WHEN year = {start_year} THEN penetration_percentage END) AS household_penetration_growth
-                    FROM table
+                        ((SUM(CASE WHEN year = {end_year} THEN household END) - 
+                        SUM(CASE WHEN year = {start_year} THEN household END)) / 
+                        NULLIF(SUM(CASE WHEN year = {start_year} THEN household END), 0)) * 100 
+                        AS household_growth_percentage
+                    FROM PRI_iop_hh_consumption
                     WHERE year IN ({start_year}, {end_year})
                     GROUP BY dimension_column""",
         "tables": ["PRI_iop_hh_consumption"],
@@ -1594,7 +1596,9 @@ class SmartQueryEngine:
                             {relevant_schema}
 
                             - Output a valid WHERE or HAVING clause only.
-                            - Use LOWER(...) LIKE '%value%' or ILIKE for all string matches.
+                            - Always wrap OR conditions in parentheses: e.g., (a OR b)
+                            - if user query includes the previous year, last year, use: EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS previous_year or last_year)
+                            - Use LOWER(...) ILIKE or LIKE '%value%' for all string matches.
                             - Normalize user input to match known database values. For example: 'aloevera' → 'aloe vera', 'greentea' → 'green tea'. Use these normalized terms in LIKE filters.
                             - Never use '=' for strings.
                             - Use AND, OR, NOT as needed to reflect intent.
@@ -1726,8 +1730,6 @@ class SmartQueryEngine:
             - Use only listed tables/columns (no schema prefixes). Quote capitalized table names in double quotes.
             - Prevent division by zero with NULLIF or CASE.
             - Add time filters as explicit SELECT columns (e.g., EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS year).
-            - For string comparisons, use LOWER() or UPPER() for case-insensitivity.
-            - If query includes soap or bar, consider category column from the table.
             - Fuzzy match user strings to column values (e.g., 'aloevera' -> 'aloe vera').
             - explicitly state that columns related to "products," "brands," or "items" must be included in the SELECT statement (to show in the output table) and in GROUP BY or ORDER BY for informativeness.
             - Output ONLY one valid SQL starting with SELECT or WITH. No explanations, markdown, or extras.
@@ -1884,6 +1886,7 @@ class SmartQueryEngine:
             - If the user query includes time filters (e.g., year or month) use year column from the table, always add the time filter explicitly as a separate column in the SELECT clause (e.g., EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS year), even if it is also used in the WHERE clause.
             - Whenever there is a string comparision always perform the comparision in the same case(lower or upper) in the SQL query.
             - Match the condition strings given by the users to the nearest possible value in the conditional columns using LOWER(column) LIKE '%value%' for flexible partial matching, unless exact match is required by context.
+            - When computing metrics across multiple years (e.g., year-over-year growth), use conditional aggregation with CASE WHEN inside AVG, SUM, etc.
             - Respond only with the SQL query.
             - Do NOT include any explanation, commentary, or markdown.
             - Output ONLY one valid SQL statement starting with SELECT or WITH.
@@ -2223,6 +2226,8 @@ if __name__ == "__main__":
     # test_query = "what is the average amount spent on soap in urban and rural markets by state in the year 2021?" 
     # test_query = "how does the penetration of soap in urban and rural markets by state in 2021 compare to the average number of brands bought?" 
     # test_query = "What is the average consumption of soap in UP and Gujarat markets in the year 2021?"
+    # test_query = "How does the penetration of soap in urban and rural markets by state in 2021 compare to the pervious year?"
+    # test_query = "How has the household penetration growth of soap changed in urban and rural markets by state from 2020 to 2021?"
 
     result = processor.process_query(test_query)
     print(result)
