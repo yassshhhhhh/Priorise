@@ -1120,7 +1120,11 @@ class SmartQueryEngine:
         relevant_tables = []
 
         # Priority fallback checks first
-        if any(k in prompt_l for k in ['household', 'penetration', 'hh', 'average consumption', 'average frequency', 'brands bought', 'occasions', 'average spent', 'average amount spent', 'household', 'household growth percentage', 'penetration percentage', 'share of requirements by value', 'share of requirements by volume']):
+        if any(k in prompt_l for k in ['household', 'penetration', 'hh', 'average consumption', 'average frequency', 
+                                       'brands bought', 'occasions', 'average spent', 'average spending', 
+                                       'average amount spent', 'household', 'household growth percentage', 
+                                       'penetration percentage', 'share of requirements by value', 
+                                       'share of requirements by volume']):
             relevant_tables.append('PRI_iop_hh_consumption')
 
         if any(k in prompt_l for k in ["brand loss", "gain", "repertoire", "brand_net_shift"]):
@@ -1597,7 +1601,9 @@ class SmartQueryEngine:
 
                             - Output a valid WHERE or HAVING clause only.
                             - Always wrap OR conditions in parentheses: e.g., (a OR b)
-                            - if user query includes the previous year, last year, use: EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS previous_year or last_year)
+                            - Only use BETWEEN for true numeric or date ranges (e.g., "from 2021 to 2023" or "between January and March").
+                            - If the user query mentions multiple specific years (e.g., "2022 and 2023" or "2020 to 2021"), use IN (2020, 2021), not BETWEEN.
+                            - If the user query includes the previous or last year, use: EXTRACT(YEAR FROM CURRENT_DATE) - 1.
                             - Use LOWER(...) ILIKE or LIKE '%value%' for all string matches.
                             - Normalize user input to match known database values. For example: 'aloevera' → 'aloe vera', 'greentea' → 'green tea'. Use these normalized terms in LIKE filters.
                             - Never use '=' for strings.
@@ -1883,10 +1889,17 @@ class SmartQueryEngine:
             """ *** RULES ***
             - Use only the table and columns above (no schema prefixes). Always keep table name in double quotes.
             - Prevent division by zero (use NULLIF or CASE).
-            - If the user query includes time filters (e.g., year or month) use year column from the table, always add the time filter explicitly as a separate column in the SELECT clause (e.g., EXTRACT(YEAR FROM CURRENT_DATE) - 1 AS year), even if it is also used in the WHERE clause.
+            - If the query filters for a single specific year or month (e.g., "in 2023"), include the "year" column explicitly in the SELECT and GROUP BY clauses for clarity (do NOT write year = 2023 AS year).
+            - If the query compares multiple years (e.g., "2022 vs 2023" or "year-over-year growth"), do NOT include year in the SELECT or GROUP BY — use conditional aggregation instead.
             - Whenever there is a string comparision always perform the comparision in the same case(lower or upper) in the SQL query.
             - Match the condition strings given by the users to the nearest possible value in the conditional columns using LOWER(column) LIKE '%value%' for flexible partial matching, unless exact match is required by context.
-            - When computing metrics across multiple years (e.g., year-over-year growth), use conditional aggregation with CASE WHEN inside AVG, SUM, etc.
+            - When computing metrics across multiple years:
+                * If comparing exactly two years (e.g., "2021 vs 2022"), use conditional aggregation with CASE WHEN inside SUM or AVG.
+                * If the query requests a year-wise or trend-based growth over multiple years (e.g., "show year-wise growth", "trend by year", "year-over-year growth"):
+                    - First aggregate the metric by year in a CTE or subquery.
+                    - Then use a window function such as LAG() OVER (ORDER BY year) on the aggregated result to calculate growth from the previous year.
+                    - When using window functions (e.g., LAG, LEAD, ROW_NUMBER), apply them only on already aggregated results in a CTE or subquery — never nest them directly inside SUM(), AVG, or other aggregate expressions.
+                    - Always group by "year" in the initial aggregation and order by "year" in the final SELECT.
             - Respond only with the SQL query.
             - Do NOT include any explanation, commentary, or markdown.
             - Output ONLY one valid SQL statement starting with SELECT or WITH.
@@ -2195,7 +2208,7 @@ if __name__ == "__main__":
     # test_query = "What is the Household Penetration of Brand 1 for the last year?"    
     # test_query = "Which soap pack sizes are selling the most, especially aloe vera soaps?"    
     # test_query = "What is the Sales Growth Percentage of Brand 2 with aloevera fragrance for the last year?"  
-     
+
     # test_query = "What is the Performance of all the brands with aloevera fragrance for the last year?"    
     # test_query = "What is the Performance of all the brands with greentea fragrance for the last year?"    
 
@@ -2203,7 +2216,7 @@ if __name__ == "__main__":
     # test_query = "What products have shown the highest performance by revenue"    
     # test_query = "Give me the table names from the database?"    
     # test_query = "How do soap pack size preferences differ by region, especially for aloe vera soaps?"    
-    # test_query = "What is the Household Penetration Growth for Brand 11 with a pack size of 100 over the past year"    
+    # test_query = "What is the Household Penetration Growth for Brand 11 with a pack size of 100 over the past year"
     # test_query = "Give the Household Penetration Growth for brands and items with in the last year?"    
     # test_query = "How has the Household Penetration Growth changed for brands with aloevera fragrance in the last year?"   
     # test_query = "how has the unit growth percentage varied for different manufacturers of aloevera fragrance brands over the last year?"   
@@ -2219,7 +2232,7 @@ if __name__ == "__main__":
     # test_query = "Give yearly sales unit and volume comparison of aloevera products" 
     # test_query = "Give comparison of aloevera products to green tea products" 
     # test_query = "How do the sales of Brand 1 compare to those of all other brands?" 
-    test_query = "What is the penetration of soap in urban and rural markets by state in the year 2021" 
+    test_query = "what is the penetration of soap in urban and rural markets by state in the year 2021" 
     # test_query = "what is the average consumption of soap in urban and rural markets by state in the year 2021?" 
     # test_query = "how has the household penetration growth of soap changed in urban and rural markets by state from 2020 to 2021?" 
     # test_query = "what is the average frequency of soap purchase in urban and rural markets by state in the year 2021?" 
@@ -2227,13 +2240,27 @@ if __name__ == "__main__":
     # test_query = "how does the penetration of soap in urban and rural markets by state in 2021 compare to the average number of brands bought?" 
     # test_query = "What is the average consumption of soap in UP and Gujarat markets in the year 2021?"
     # test_query = "How does the penetration of soap in urban and rural markets by state in 2021 compare to the pervious year?"
-    # test_query = "How has the household penetration growth of soap changed in urban and rural markets by state from 2020 to 2021?"
+    # test_query = "How has the household penetration growth of soap changed in urban and rural markets by state from 2021 to 2024?"
+    # test_query = "Which market had the highest household growth for detergent from 2021 to 2022?"
+    # test_query = "Show the year-wise household penetration growth of soap for rural market."
+    # test_query = "Compare soap penetration in urban vs rural markets in 2022."
+    # test_query = "How has average spending on soap changed from 2021 to 2023?"
+    # test_query = "Which markets have the highest average frequency of soap purchase?"
+    # test_query = "Which brand has the highest market share of requirements by value for soap in 2022"
+    # test_query = "How does average spending vary by pack size for soap in 2022?"
+    # test_query = "Show household penetration by brand for shampoo in 2022."
+    # test_query = "Which markets have the largest share of requirements by value for detergent in 2022?"
+    # test_query = "How did total soap volume sold change between 2021 and 2022?"
+    # test_query = "Which markets saw an increase in value but decrease in volume for soap from 2022 to 2023?"
+    # test_query = "Compare share of requirements by value and volume for shampoo in 2022."
+    # test_query = "Which states had the highest increase in average consumption of soap from 2022 to 2024?"
+    # test_query = "How does pack size influence average spent and volume purchased for shampoo in 2022?"
 
-    result = processor.process_query(test_query)
-    print(result)
-    intent = result['intent']
-    tokens_used = result['total_tokens']
-    print(tokens_used)
+    # result = processor.process_query(test_query)
+    # print(result)
+    # intent = result['intent']
+    # tokens_used = result['total_tokens']
+    # print(tokens_used)
     # master_sql_query = result['sql_query']
     DB_CONFIG = {
             "host": os.getenv("DB_HOST"),
@@ -2249,11 +2276,16 @@ if __name__ == "__main__":
         db_config=DB_CONFIG,  # This must be properly configured
         kpi_dict= kpi_dict
     )
-    
+
     # Use the original prompt or de-anonymized prompt for SQL generation
+    # sql, tokens_used = smart_engine.generate_simple_sql(test_query, specific_implementation="Filter data from the item_type column instead of item column.")
     sql, tokens_used = smart_engine.generate_simple_sql(test_query)
-    print(sql)
+    print(sql)  
     print(tokens_used)
+
+    # spec, toke = smart_engine.is_natural_language_query_safe("Filter data from the item_type column")
+    # print(spec)
+    # print(toke)
 
     # des_sql, toke = smart_engine.describe_sql(sql)
     # print(des_sql)

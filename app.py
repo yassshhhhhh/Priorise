@@ -386,24 +386,32 @@ with tab1:
         if st.button("Sql Query", key="ask_btn"):
             if temp_query:
                 st.session_state.current_query_token_usage = 0
-                safe, tok = temp_e.is_natural_language_query_safe(temp_query)
+
+                safe_user_query, tok = temp_e.is_natural_language_query_safe(temp_query)
                 add_token_usage(tok, "Safety check", "checking for readonly")
-                if safe == "SAFE":
-                    # Reset token usage for the new query
 
-                    st.session_state.should_query = True
-                    st.session_state['chat_history'].append({"query": temp_query, "response": None})
-                    st.session_state.current_query = temp_query  # Store the current query
-                    # Updated
-                    st.session_state.should_run_filtered = True
-                    st.session_state.last_query = temp_query
-                    st.session_state['main_answer_df'] = None
-                    st.session_state['main_answer_des'] = None
-                    st.session_state.database_previous_prompts.append(temp_query)
-
+                if safe_user_query == "UNSAFE":
+                    st.toast("This application only supports **read-only** SQL queries, CRUD operations are not allowed.", icon="⚠️")
                 else:
-                    st.toast("This application only supports **read-only** SQL queries. CRUD operations are not allowed.", icon="⚠️")
-        
+                    safe_specific_implementation = "SAFE"
+
+                    if specific_impl:
+                        safe_specific_implementation, spe_tok = temp_e.is_natural_language_query_safe(specific_impl)
+                        add_token_usage(spe_tok, "Safety check", "for specific Implemtation")
+
+                    if safe_specific_implementation == "UNSAFE":
+                        st.toast("This application  only supports **read-only** SQL queries, CRUD operations are not allowed.", icon="⚠️")
+                    else:
+                        st.session_state.should_query = True
+                        st.session_state['chat_history'].append({"query": temp_query, "response": None})
+                        st.session_state.current_query = temp_query  # Store the current query
+                        # Updated
+                        st.session_state.should_run_filtered = True
+                        st.session_state.last_query = temp_query
+                        st.session_state['main_answer_df'] = None
+                        st.session_state['main_answer_des'] = None
+                        st.session_state.database_previous_prompts.append(temp_query)
+
     with col2:
         if st.button("Query Knowledge Base", key="kb_btn"):
             if temp_query:
@@ -417,13 +425,22 @@ with tab1:
                 st.session_state.current_query_token_usage = 0
                 safe, tok = temp_e.is_natural_language_query_safe(temp_query)
                 add_token_usage(tok, "Safety check", "checking for readonly")
-                if safe == "SAFE":
-                    st.session_state.should_query = True
-                    st.session_state.current_query = temp_query
-                    st.session_state.last_query = temp_query
-                    st.session_state.triangulation = True
-                else:
+                if safe == "UNSAFE":
                     st.toast("CRUD operations are not allowed during triangulation.", icon="⚠️")
+                else:
+                    safe_spe = "SAFE"
+                    if specific_impl:
+                        safe_spe, spec_tok = temp_e.is_natural_language_query_safe(specific_impl)
+                        print(specific_impl)
+                        add_token_usage(spec_tok, "Safety check", "specific implementation")
+                    
+                    if safe_spe == "UNSAFE":
+                        st.toast("CRUD operations are not allowed during triangulation.", icon="⚠️")
+                    else:
+                        st.session_state.should_query = True
+                        st.session_state.current_query = temp_query
+                        st.session_state.last_query = temp_query
+                        st.session_state.triangulation = True
 
 
     if temp_query:
