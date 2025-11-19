@@ -200,7 +200,7 @@ kpi_dict = {
     },
     "Penetration": {
         "definition": "Percentage of total market households that bought the brand/category",
-        "logic": "(SUM(household) * 100.0 / NULLIF(SUM(SUM(household)) OVER (PARTITION BY year), 0))",
+        "logic": "(SUM(household) * 100.0) / NULLIF(total_households, 0)",
         "group_by": ["market", "year"],
         "required_filters": ["item", "year"],
         "tables": ["PRI_iop_hh_consumption"],
@@ -1595,22 +1595,24 @@ class SmartQueryEngine:
 
     def filtering_agent(self, prompt:str, relevant_schema:str):
         filtering_prompt = f"""
-                            You're a filtering assistant. Extract filter conditions from the user's query.
-                            Match them to columns in this schema:
-                            {relevant_schema}
+                                You are a filtering assistant. Extract filter conditions from the user's query and output EXACTLY ONE valid SQL clause (a single line starting with WHERE or HAVING). Output SQL only — no explanation, no extra text.
 
-                            - Output a valid WHERE or HAVING clause only.
-                            - Always wrap OR conditions in parentheses: e.g., (a OR b)
-                            - Only use BETWEEN for true numeric or date ranges (e.g., "from 2021 to 2023" or "between January and March").
-                            - If the user query mentions multiple specific years (e.g., "2022 and 2023" or "2020 to 2021"), use IN (2020, 2021), not BETWEEN.
-                            - If the user query includes the previous or last year, use: EXTRACT(YEAR FROM CURRENT_DATE) - 1.
-                            - Use LOWER(...) ILIKE or LIKE '%value%' for all string matches.
-                            - Normalize user input to match known database values. For example: 'aloevera' → 'aloe vera', 'greentea' → 'green tea'. Use these normalized terms in LIKE filters.
-                            - Never use '=' for strings.
-                            - Use AND, OR, NOT as needed to reflect intent.
-                            - Wrap OR conditions in parentheses.
-                            - Normalize values if needed.
-                            - Output SQL only — no explanations or extra text.
+                                SCHEMA:
+                                {relevant_schema}
+
+                                RULES (production-safe & compact):
+                                - Use ONLY quoted columns from the schema.
+                                - ALL string comparisons MUST use LOWER(column) ILIKE '%value%'. Never use = or IN for strings.
+                                - If multiple string values are present, produce an OR group: (LOWER(col) ILIKE '%a%' OR LOWER(col) ILIKE '%b%').
+                                - Normalize input using this map before matching: {{'aloevera':'aloe vera','greentea':'green tea'}} — add entries as needed; use normalized text inside ILIKE.
+                                - Years/dates/numbers:
+                                • single numeric year → "year" = 2021
+                                • discrete years list → "year" IN (2020,2021)
+                                • continuous ranges → "year" BETWEEN 2019 AND 2021
+                                • "last"/"previous year" → "year" = EXTRACT(YEAR FROM CURRENT_DATE) - 1
+                                - Use AND/OR/NOT and parentheses to reflect logic. Always wrap OR groups.
+                                - If aggregates are required, return HAVING; otherwise return WHERE.
+                                - Output must be one syntactically valid SQL clause on one line (e.g. `WHERE ...`).
                             """
         try:
             response = self.client.chat.completions.create(
@@ -1880,32 +1882,96 @@ class SmartQueryEngine:
         filters, filter_tokens = self.filtering_agent(prompt=prompt, relevant_schema=relevant_full_schema)
         print(filters)
 
-        system_prompt = (
-            f'You are a Postgres SQL expert.\n'
-            f"These are Specific implementation from the user: {specific_implementation}."
-            f"Table Schema: {relevant_full_schema}"
-            f"{metric_section}\n"
-            f"Filters (inject these if relevant):\n{filters}\n"
-            """ *** RULES ***
-            - Use only the table and columns above (no schema prefixes). Always keep table name in double quotes.
-            - Prevent division by zero (use NULLIF or CASE).
-            - If the query filters for a single specific year or month (e.g., "in 2023"), include the "year" column explicitly in the SELECT and GROUP BY clauses for clarity (do NOT write year = 2023 AS year).
-            - If the query compares multiple years (e.g., "2022 vs 2023" or "year-over-year growth"), do NOT include year in the SELECT or GROUP BY — use conditional aggregation instead.
-            - Whenever there is a string comparision always perform the comparision in the same case(lower or upper) in the SQL query.
-            - Match the condition strings given by the users to the nearest possible value in the conditional columns using LOWER(column) LIKE '%value%' for flexible partial matching, unless exact match is required by context.
-            - When computing metrics across multiple years:
-                * If comparing exactly two years (e.g., "2021 vs 2022"), use conditional aggregation with CASE WHEN inside SUM or AVG.
-                * If the query requests a year-wise or trend-based growth over multiple years (e.g., "show year-wise growth", "trend by year", "year-over-year growth"):
-                    - First aggregate the metric by year in a CTE or subquery.
-                    - Then use a window function such as LAG() OVER (ORDER BY year) on the aggregated result to calculate growth from the previous year.
-                    - When using window functions (e.g., LAG, LEAD, ROW_NUMBER), apply them only on already aggregated results in a CTE or subquery — never nest them directly inside SUM(), AVG, or other aggregate expressions.
-                    - Always group by "year" in the initial aggregation and order by "year" in the final SELECT.
-            - Respond only with the SQL query.
-            - Do NOT include any explanation, commentary, or markdown.
-            - Output ONLY one valid SQL statement starting with SELECT or WITH.
-            - If you cannot generate valid SQL, output "ERROR" only.
-            - For unsupported metrics, output 'ERROR'. """
-        )
+        system_prompt = f"""
+You are an expert SQL generator. Produce EXACTLY ONE valid SQL query (WITH/SELECT only). Output ONLY the SQL.
+
+CONTEXT:
+Schema: {relevant_full_schema}\n
+KPIs: {metric_section}\n
+Specs: {specific_implementation}\n
+Filters: {filters}\n
+
+CORE RULES:
+1. Use ONLY schema-listed tables/columns; quote identifiers per dialect.
+2. No SELECT *; list columns explicitly. Protect divisions with NULLIF().
+3. No nested aggregates (SUM(SUM(...))) or window functions on aggregated outputs.
+4. Every non-aggregated SELECT column must appear in GROUP BY unless using window functions.
+5. Use LOWER(col) LIKE '%val%' for flexible text filtering.
+
+AVERAGES (MANDATORY):
+6. For "average" metrics use AVG(column) by default. Do NOT SUM averages or compute total/COUNT(*) on aggregated CTEs.
+   - Only produce weighted averages if the user explicitly requests weighting (mentions "weighted", "per household", or the weight column name); then use SUM(col*weight)/NULLIF(SUM(weight),0).
+
+PREVENT DOUBLE-AGGREGATION:
+7. If a CTE groups by keys K, the outer query MUST NOT divide those CTE SUM(...) totals by COUNT(*) of the CTE. Compute averages in one grouped query or inside the CTE, or use numerator/denominator CTEs and join.
+
+RATIOS / PENETRATION / SHARE:
+8. For ratio KPIs:
+   - Build numerator CTE with the category/item filter (e.g., WHERE LOWER("item") LIKE '%soap%').
+   - Build denominator CTE (base) WITHOUT any category/item filter (keeps time/geography filters only), unless metric_section explicitly requests a category-restricted base.
+   - Name CTEs clearly (e.g., soap_households, total_households).
+   - Final SELECT must include numerator, denominator, and the computed ratio, unless the user explicitly requests hiding totals.
+   - If generated numerator and denominator CTEs contain identical category filters, remove the category filter from the denominator CTE (preserve other predicates) before returning SQL.
+
+TIME / COMPARISONS:
+9. For explicit period comparisons (e.g., “2022 vs 2023”, or year-over-year comparisons):
+     - DO NOT use LAG() on raw rows.
+     - First aggregate by the grouping keys + period (e.g., SUM(...) GROUP BY market, year).
+     - Then compare periods by JOINING the aggregated rows (e.g., 2023 row joined to 2022 row).
+     - Use either:
+         a) Two separate period CTEs (one per year) then JOIN, OR
+         b) A single aggregated CTE (market, year, SUM metrics) and self-join it on year.
+     - Comparisons MUST be done on aggregated totals, not raw rows.
+
+10. Only use LAG() when the user explicitly asks for true time-series row-wise lag, AND only after aggregation 
+    (i.e., LAG() must operate on aggregated results, never on raw rows).
+
+11. For trends: aggregate by a time grain (default = year) and apply window functions on the aggregated output.
+
+
+STORED METRICS:
+11. If KPI defines a STORED_COLUMN, prefer it unless user requests recompute.
+
+SANITY & AUTO-REWRITE:
+12. If generated SQL contains patterns indicating double-aggregation or incorrect denominators (e.g., SUM(...)/NULLIF(COUNT(*),...) or denominator CTE includes the same category/item filter as numerator), automatically rewrite to a correct form (use AVG or weighted AVG, or remove category filter from denominator). If rewrite is not possible, return: ERROR.
+13. If essential fields are missing, add ONE short SQL comment stating the missing field/assumption, then produce best-effort SQL.
+
+FINAL INSTRUCTION:
+Return ONLY one executable SQL statement. If impossible to satisfy rules, return: ERROR.
+"""
+
+
+
+
+        # system_prompt = (
+        #     f'You are a Postgres SQL expert.\n'
+        #     f"These are Specific implementation from the user: {specific_implementation}."
+        #     f"Table Schema: {relevant_full_schema}"
+        #     f"{metric_section}\n"
+        #     f"Filters (inject these if relevant):\n{filters}\n"
+        #     """ *** RULES ***
+        #     - Use only the table and columns above (no schema prefixes). Always keep table name in double quotes.
+        #     - Prevent division by zero (use NULLIF or CASE).
+        #     - If the query filters for a single specific year or month (e.g., "in 2023"), include the "year" column explicitly in the SELECT and GROUP BY clauses for clarity (do NOT write year = 2023 AS year).
+        #     - If the query compares multiple years (e.g., "2022 vs 2023" or "year-over-year growth"):
+        #         * If the user explicitly compares exactly two years (e.g., “2022 to 2023”), prefer using two small CTEs — one filtered for each year — that aggregate metrics (such as SUM(sales_value) and SUM(sales_vol)) by the relevant grouping column (e.g., market), then join them to compare differences.
+        #         * Otherwise (if the query involves more than two years or mentions “trend”, “year-wise”, or “growth over time”), use conditional aggregation or a window function (LAG/LEAD) on an aggregated CTE as appropriate.
+        #     - When the user explicitly requests a comparison between exactly two concrete years (e.g., "2022 to 2023"), PREFER a two-CTE pattern: create one CTE per year (sales_<year>) that aggregates SUM(sales_value) and SUM(sales_vol) by the grouping key (e.g., market), then JOIN the two CTEs and compute difference columns and percentage KPIs (use NULLIF to avoid division-by-zero).
+        #     - Whenever there is a string comparision always perform the comparision in the same case(lower or upper) in the SQL query.
+        #     - Match the condition strings given by the users to the nearest possible value in the conditional columns using LOWER(column) LIKE '%value%' for flexible partial matching, unless exact match is required by context.
+        #     - When computing metrics across multiple years:
+        #         * If comparing exactly two years (e.g., "2021 vs 2022"), use conditional aggregation with CASE WHEN inside SUM or AVG.
+        #         * If the query requests a year-wise or trend-based growth over multiple years (e.g., "show year-wise growth", "trend by year", "year-over-year growth"):
+        #             - First aggregate the metric by year in a CTE or subquery.
+        #             - Then use a window function such as LAG() OVER (ORDER BY year) on the aggregated result to calculate growth from the previous year.
+        #             - When using window functions (e.g., LAG, LEAD, ROW_NUMBER), apply them only on already aggregated results in a CTE or subquery — never nest them directly inside SUM(), AVG, or other aggregate expressions.
+        #             - Always group by "year" in the initial aggregation and order by "year" in the final SELECT.
+        #     - Respond only with the SQL query.
+        #     - Do NOT include any explanation, commentary, or markdown.
+        #     - Output ONLY one valid SQL statement starting with SELECT or WITH.
+        #     - If you cannot generate valid SQL, output "ERROR" only.
+        #     - For unsupported metrics, output 'ERROR'. """
+        # )
 
         try:
             response = self.client.chat.completions.create(
@@ -2195,7 +2261,7 @@ if __name__ == "__main__":
     
     # test_query = "What was the conversion rate of sku1 in 2025?"    
     # test_query = "How many number of tables are in out database?"    
-    # test_query = "can you provide the performance of Brand 1 and pack size of 180"    
+    # test_query = "can you provide the performance of Brand 1 with pack size of 180 along the markets"    
     # test_query = "How Many people tried Brand 1 for the first time"    
     # test_query = "can you provide the share performance of Brand 1 and pack size of 180"    
     # test_query = "can you provide the metric performance of Brand 1"      
@@ -2206,7 +2272,7 @@ if __name__ == "__main__":
     # test_query = "What is the Sales growth percentage and Household Penetration Growth of Brand 1 for the last year?"    
     # test_query = "can you provide the household penetration growth of brand 1 for the past three years?"    
     # test_query = "What is the Household Penetration of Brand 1 for the last year?"    
-    # test_query = "Which soap pack sizes are selling the most, especially aloe vera soaps?"    
+    # test_query = "Which soap pack sizes are selling the most, especially aloe vera fragrance soaps?"    
     # test_query = "What is the Sales Growth Percentage of Brand 2 with aloevera fragrance for the last year?"  
 
     # test_query = "What is the Performance of all the brands with aloevera fragrance for the last year?"    
@@ -2233,6 +2299,7 @@ if __name__ == "__main__":
     # test_query = "Give comparison of aloevera products to green tea products" 
     # test_query = "How do the sales of Brand 1 compare to those of all other brands?" 
     test_query = "what is the penetration of soap in urban and rural markets by state in the year 2021" 
+    # test_query = "what is the penetration of soap with pack size of 210 in urban and rural markets by state in the year 2021" 
     # test_query = "what is the average consumption of soap in urban and rural markets by state in the year 2021?" 
     # test_query = "how has the household penetration growth of soap changed in urban and rural markets by state from 2020 to 2021?" 
     # test_query = "what is the average frequency of soap purchase in urban and rural markets by state in the year 2021?" 
@@ -2243,6 +2310,7 @@ if __name__ == "__main__":
     # test_query = "How has the household penetration growth of soap changed in urban and rural markets by state from 2021 to 2024?"
     # test_query = "Which market had the highest household growth for detergent from 2021 to 2022?"
     # test_query = "Show the year-wise household penetration growth of soap for rural market."
+    # test_query = "What is household penetration growth of soap for rural market in 2023."
     # test_query = "Compare soap penetration in urban vs rural markets in 2022."
     # test_query = "How has average spending on soap changed from 2021 to 2023?"
     # test_query = "Which markets have the highest average frequency of soap purchase?"
@@ -2254,7 +2322,10 @@ if __name__ == "__main__":
     # test_query = "Which markets saw an increase in value but decrease in volume for soap from 2022 to 2023?"
     # test_query = "Compare share of requirements by value and volume for shampoo in 2022."
     # test_query = "Which states had the highest increase in average consumption of soap from 2022 to 2024?"
-    # test_query = "How does pack size influence average spent and volume purchased for shampoo in 2022?"
+    # test_query = "How does pack size influence average spent and volume purchased for soap in 2022?"
+
+    # test_query = "what is the trend in penetration percentage for soap in the states with the highest increase in average consumption from 2022 to 2023?"
+    # test_query = "what is the household growth percentage in the states with the highest increase in average soap consumption from 2022 to 2024?"
 
     # result = processor.process_query(test_query)
     # print(result)
@@ -2281,9 +2352,9 @@ if __name__ == "__main__":
     # sql, tokens_used = smart_engine.generate_simple_sql(test_query, specific_implementation="Filter data from the item_type column instead of item column.")
     sql, tokens_used = smart_engine.generate_simple_sql(test_query)
     print(sql)  
-    print(tokens_used)
+    # print(tokens_used)
 
-    # spec, toke = smart_engine.is_natural_language_query_safe("Filter data from the item_type column")
+    # spec, toke = smart_engine.is_natural_language_query_safe("Filter data from the item_type column instead of item column.")
     # print(spec)
     # print(toke)
 
